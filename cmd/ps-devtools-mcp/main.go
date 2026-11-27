@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"net/http"
 	"os"
@@ -139,6 +140,30 @@ func main() {
 		TestDeploy:     deployService, TestDeployJobs: deployManager,
 		MCPInfo:     mcpinfo.NewService(mcpserver.Version, resolveRevision(), config.Transport, config.ListenAddress),
 		ProcessLogs: processlogs.Unavailable{},
+	}
+	if raw := os.Getenv("PS_MCP_TESTBOT_RUN_NUMBERS_JSON"); raw != "" {
+		owner := os.Getenv("PS_MCP_TESTBOT_RUN_OWNER")
+		if config.Transport != appconfig.TransportHTTP || owner == "" || config.AuthTokens[owner] == "" {
+			logger.Fatal("TestBot run requires HTTP and a named PS_MCP_TESTBOT_RUN_OWNER token")
+		}
+		var numbers []string
+		if json.Unmarshal([]byte(raw), &numbers) != nil {
+			logger.Fatal("PS_MCP_TESTBOT_RUN_NUMBERS_JSON must be a JSON array of reserved test numbers")
+		}
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.Proxy = nil
+		var routeRoots []string
+		if roots := os.Getenv("PS_MCP_TESTBOT_RUN_ROUTE_PREFIXES_JSON"); roots != "" {
+			if json.Unmarshal([]byte(roots), &routeRoots) != nil || len(routeRoots) == 0 {
+				logger.Fatal("PS_MCP_TESTBOT_RUN_ROUTE_PREFIXES_JSON must be a nonempty JSON array of App route prefixes")
+			}
+		}
+		services.TestBotRun, err = testbot.NewDevRun(&http.Client{Timeout: defaultTimeout, Transport: transport}, os.Getenv("PS_MCP_TESTBOT_RUN_AREA"), numbers, os.Getenv("PS_MCP_TESTBOT_RUN_VERIFY_CODE"), routeRoots...)
+		if err != nil {
+			logger.Fatal(err)
+		}
+		services.TestBotOwner = owner
+		services.TestBotPrincipal = httptransport.Principal
 	}
 	if config.ProcessLogsConfig != "" {
 		logsConfig, err := processlogs.LoadConfig(config.ProcessLogsConfig)

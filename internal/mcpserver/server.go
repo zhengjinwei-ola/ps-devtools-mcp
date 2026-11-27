@@ -82,21 +82,27 @@ type processLogService interface {
 }
 
 type Services struct {
-	DB             queryService
-	Redis          redisQueryService
-	UserSnapshot   userSnapshotService
-	RedisInspector redisInspectorService
-	ReadOnlyAPI    readOnlyAPIService
-	TestBot        testBotService
-	TestLogs       testLogService
-	TestDeploy     testDeployService
-	TestDeployJobs testDeploymentJobService
-	MCPInfo        mcpInfoService
-	ProcessLogs    processLogService
+	TestBotRun       *testbot.Run
+	TestBotOwner     string
+	TestBotPrincipal func(context.Context) string
+	DB               queryService
+	Redis            redisQueryService
+	UserSnapshot     userSnapshotService
+	RedisInspector   redisInspectorService
+	ReadOnlyAPI      readOnlyAPIService
+	TestBot          testBotService
+	TestLogs         testLogService
+	TestDeploy       testDeployService
+	TestDeployJobs   testDeploymentJobService
+	MCPInfo          mcpInfoService
+	ProcessLogs      processLogService
 }
 
 func New(services Services) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: Name, Version: Version}, nil)
+	if services.TestBotRun != nil && services.TestBotPrincipal != nil {
+		addRunTools(server, services.TestBotRun, services.TestBotOwner, services.TestBotPrincipal)
+	}
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "query_test_db",
 		Description: "Run one bounded read-only SQL query against the approved PSL test xianshi (engine 1) " +

@@ -1,0 +1,105 @@
+package testbot
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+)
+
+const fixtureCode = "582901"
+
+func TestDevRunIsolatesBotSessions(t *testing.T) {
+	devices := map[string]string{}
+	tokens := map[string]string{}
+	calls := 0
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		if req.URL.Scheme+"://"+req.URL.Host != devOrigin {
+			t.Fatal("unexpected origin")
+		}
+		device := req.Header.Get("User-Did")
+		switch req.URL.Path {
+		case "/account/sendVerifyCode":
+			if err := req.ParseForm(); err != nil {
+				t.Fatal(err)
+			}
+			if req.Form.Get("type") != "PhoneCodeType.register" || req.Header.Get("User-Token") != "" {
+				t.Fatal("incorrect verification request")
+			}
+			devices[req.Form.Get("mobile")] = device
+			return jsonResponse(200, `{"success":true,"data":"ok"}`), nil
+		case "/account/login":
+			if err := req.ParseForm(); err != nil {
+				t.Fatal(err)
+			}
+			if device == "" || devices[req.Form.Get("mobile")] != device || req.Form.Get("code") != fixtureCode {
+				t.Fatal("incorrect login order, device or code")
+			}
+			token := fmt.Sprintf("internal-token-%d", calls)
+			tokens[device] = token
+			return jsonResponse(200, fmt.Sprintf(`{"success":true,"data":{"uid":%d,"token":%q}}`, calls, token)), nil
+		case "/go/ps/example/check", "/profile/example/check":
+			if token := tokens[device]; token == "" || req.Header.Get("User-Token") != token {
+				t.Fatal("mismatched bot session")
+			}
+			data, err := io.ReadAll(req.Body)
+			if err != nil || string(data) != `{"nested":{"value":7}}` {
+				t.Fatalf("invalid nested JSON: %s, %v", data, err)
+			}
+			return jsonResponse(200, `{"err_code":0}`), nil
+		default:
+			t.Fatalf("unexpected path %s", req.URL.Path)
+			return nil, nil
+		}
+	})}
+	run, err := NewDevRun(client, "99", []string{"5550100001", "5550100002"}, fixtureCode, "/go/ps/", "/profile/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/go/ps/example/check", "/profile/example/check"} {
+		bot, err := run.Enroll(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := run.Call(context.Background(), RunRequest{BotID: bot.ID, Method: "POST", Path: path, JSON: `{"nested":{"value":7}}`, Confirm: true})
+		if err != nil || out.StatusCode != 200 || out.RequestID == "" {
+			t.Fatalf("call: %+v %v", out, err)
+		}
+	}
+	if len(tokens) != 2 || len(run.Report().Steps) != 6 || strings.Contains(run.Report().Markdown(), "internal-token") {
+		t.Fatal("invalid execution report or shared device")
+	}
+	for _, in := range []RunRequest{
+		{BotID: "bot-001", Method: "GET", Path: "/profile/example/check"},
+		{BotID: "bot-001", Method: "GET", Path: "/profile/../admin", Confirm: true},
+		{BotID: "bot-001", Method: "GET", Path: "/profile-other/check", Confirm: true},
+		{BotID: "bot-001", Method: "GET", Path: "/ps-devtools/mcp", Confirm: true},
+		{BotID: "bot-001", Method: "GET", Path: "https://other.invalid/profile/check", Confirm: true},
+	} {
+		if _, err := run.Call(context.Background(), in); err == nil {
+			t.Fatal("request should be refused")
+		}
+	}
+	if calls != 6 {
+		t.Fatal("rejected request hit transport")
+	}
+}
+
+func TestDevRunRejectsUnsafeRouteRoots(t *testing.T) {
+	for _, root := range []string{"", "/", "/ps-devtools/", "/ps-devtools/mcp/", "/mcp/", "/go/../profile/", "/profile/%2f/", "https://other.invalid/profile/"} {
+		if _, err := NewDevRun(http.DefaultClient, "99", []string{"5550100001"}, fixtureCode, root); err == nil {
+			t.Errorf("accepted invalid route root %q", root)
+		}
+	}
+}
+
+func TestDevRunRequiresValidConfiguredCode(t *testing.T) {
+	for _, code := range []string{"", "12 34", "abcd"} {
+		if _, err := NewDevRun(http.DefaultClient, "99", []string{"5550100001"}, code); err == nil {
+			t.Fatal("accepted missing or malformed verification code")
+		}
+	}
+}

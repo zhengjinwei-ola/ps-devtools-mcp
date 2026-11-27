@@ -1,6 +1,7 @@
 package httptransport
 
 import (
+	"context"
 	"crypto/subtle"
 	"log"
 	"net/http"
@@ -10,6 +11,14 @@ import (
 )
 
 const maxMCPRequestBody = 1 << 20
+
+type principalKey struct{}
+
+// Principal returns the authenticated token name, never the token value.
+func Principal(ctx context.Context) string {
+	name, _ := ctx.Value(principalKey{}).(string)
+	return name
+}
 
 func NewHandler(server *mcp.Server, tokens map[string]string, maxConcurrent int, logger *log.Logger) http.Handler {
 	streamable := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
@@ -46,7 +55,7 @@ func authenticate(tokens map[string]string, next http.Handler, logger *log.Logge
 		if logger != nil {
 			logger.Printf("transport=http path=/mcp remote=%q authorized=true token_name=%q", req.RemoteAddr, name)
 		}
-		next.ServeHTTP(w, req)
+		next.ServeHTTP(w, req.WithContext(context.WithValue(req.Context(), principalKey{}, name)))
 	})
 }
 
