@@ -165,7 +165,7 @@ func main() {
 					logger.Fatal("PS_MCP_TESTBOT_RUN_ROUTE_PREFIXES_JSON must be a nonempty JSON array of App route prefixes")
 				}
 			}
-			services.TestBotMobileRun, err = testbot.NewDevMobileRun(&http.Client{Timeout: defaultTimeout, Transport: transport}, os.Getenv("PS_MCP_TESTBOT_PREFLIGHT_AREA"), ranges, os.Getenv("PS_MCP_TESTBOT_RUN_VERIFY_CODE"), routeRoots...)
+			services.TestBotMobileRun, err = testbot.NewDevMobileRun(&http.Client{Timeout: defaultTimeout, Transport: transport}, os.Getenv("PS_MCP_TESTBOT_PREFLIGHT_AREA"), ranges, os.Getenv("PS_MCP_TESTBOT_RUN_VERIFY_CODE"), os.Getenv("PS_MCP_TESTBOT_REGISTRATION_PASSWORD"), routeRoots...)
 			if err != nil {
 				logger.Fatal(err)
 			}

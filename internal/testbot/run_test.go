@@ -59,6 +59,14 @@ func TestRunEnrollmentByMobileRejectsUnauthorizedWithoutUpstream(t *testing.T) {
 
 type mobileEnrollmentStub struct{ codes, passwords, lookups []string }
 
+func (s *mobileEnrollmentStub) registrationReady() bool { return true }
+func (s *mobileEnrollmentStub) setInitialPassword(context.Context, string, Identity) error {
+	return nil
+}
+func (s *mobileEnrollmentStub) verifyInitialPassword(context.Context, string, string) (Identity, error) {
+	return Identity{UID: 1, Token: "verified-token"}, nil
+}
+
 func (s *mobileEnrollmentStub) RequestCode(context.Context, string, string) error {
 	s.codes = append(s.codes, "code")
 	return nil

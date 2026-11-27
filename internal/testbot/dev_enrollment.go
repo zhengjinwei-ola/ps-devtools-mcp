@@ -43,7 +43,7 @@ func NewDevRun(client *http.Client, area string, numbers []string, code string, 
 	return run, err
 }
 
-func NewDevMobileRun(client *http.Client, area string, ranges []PreflightRange, code string, routeRoots ...string) (*MobileRun, error) {
+func NewDevMobileRun(client *http.Client, area string, ranges []PreflightRange, code, registrationPassword string, routeRoots ...string) (*MobileRun, error) {
 	if client == nil || !digits(area, 1, 4) || !digits(code, 4, 8) {
 		return nil, errors.New("invalid TestBot mobile enrollment configuration")
 	}
@@ -56,7 +56,7 @@ func NewDevMobileRun(client *http.Client, area string, ranges []PreflightRange, 
 		}
 	}
 	adapter := newDevAccountClient(client, area)
-	run, err := NewMobileRun(adapter, area, ranges, code)
+	run, err := NewMobileRun(&devMobileEnrollment{devEnrollment: adapter, registrationPassword: registrationPassword}, area, ranges, code)
 	if err == nil {
 		run.client = adapter.client
 		run.signer = adapter.signer
@@ -138,7 +138,45 @@ func (a *devEnrollment) RegisterAndLogin(ctx context.Context, mobile, device, co
 	return Identity{UID: data.UID, Token: data.Token}, nil
 }
 
+type devMobileEnrollment struct {
+	*devEnrollment
+	registrationPassword string
+}
+
+func (a *devMobileEnrollment) registrationReady() bool {
+	return strings.TrimSpace(a.registrationPassword) != ""
+}
+
+func (a *devMobileEnrollment) RegisterAndLogin(ctx context.Context, mobile, device, code string) (Identity, error) {
+	raw, err := a.post(ctx, "/go/ps/account/mobileRegister", device, map[string]string{"format": "json"}, url.Values{"area": {a.area}, "mobile": {mobile}, "code": {code}})
+	if err != nil {
+		return Identity{}, err
+	}
+	var data struct {
+		UID   uint64 `json:"uid"`
+		Token string `json:"token"`
+	}
+	if json.Unmarshal(raw, &data) != nil || data.UID == 0 || data.Token == "" {
+		return Identity{}, errors.New("invalid registration response")
+	}
+	return Identity{UID: data.UID, Token: data.Token}, nil
+}
+
+func (a *devMobileEnrollment) setInitialPassword(ctx context.Context, device string, identity Identity) error {
+	password := sha1Hex(a.registrationPassword)
+	_, err := a.postWithToken(ctx, "/account/setPassword", device, identity.Token, nil, url.Values{"password": {password}, "password2": {password}})
+	return err
+}
+
+func (a *devMobileEnrollment) verifyInitialPassword(ctx context.Context, mobile, device string) (Identity, error) {
+	return a.LoginWithPassword(ctx, mobile, device, a.registrationPassword)
+}
+
 func (a *devEnrollment) post(ctx context.Context, path, device string, query map[string]string, form url.Values) (json.RawMessage, error) {
+	return a.postWithToken(ctx, path, device, "", query, form)
+}
+
+func (a *devEnrollment) postWithToken(ctx context.Context, path, device, token string, query map[string]string, form url.Values) (json.RawMessage, error) {
 	// Use the same client profile and existing signer as the legacy TestBot.
 	target, err := a.signer.buildURL(path, a.signer.legacySignedQuery(query))
 	if err != nil {
@@ -149,6 +187,9 @@ func (a *devEnrollment) post(ctx context.Context, path, device string, query map
 		return nil, err
 	}
 	applyDevice(req, device)
+	if token != "" {
+		req.Header.Set("User-Token", token)
+	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := a.client.Do(req)
 	if err != nil {

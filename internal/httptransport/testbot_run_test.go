@@ -12,7 +12,7 @@ import (
 )
 
 func TestTestBotRunAcceptsAllAuthenticatedTokens(t *testing.T) {
-	run, err := testbot.NewDevMobileRun(http.DefaultClient, "99", []testbot.PreflightRange{{Prefix: "55501000", From: 1, To: 1}}, "582901")
+	run, err := testbot.NewDevMobileRun(http.DefaultClient, "99", []testbot.PreflightRange{{Prefix: "55501000", From: 1, To: 1}}, "582901", "")
 	if err != nil {
 		t.Fatal(err)
 	}

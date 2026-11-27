@@ -25,6 +25,9 @@ type mobileEnrollmentAdapter interface {
 	enrollmentAdapter
 	LoginWithPassword(context.Context, string, string, string) (Identity, error)
 	Lookup(context.Context, string) (string, error)
+	registrationReady() bool
+	setInitialPassword(context.Context, string, Identity) error
+	verifyInitialPassword(context.Context, string, string) (Identity, error)
 }
 type MobileEnrollmentInput struct{ Mobile, Password, Mode string }
 type MobileRun struct {
@@ -58,7 +61,27 @@ func (r *MobileRun) EnrollMobile(ctx context.Context, in MobileEnrollmentInput) 
 	if mode != "auto" && mode != "register" && mode != "login" {
 		return RunBot{}, errors.New("invalid TestBot enrollment mode")
 	}
-	status, err := r.adapter.(mobileEnrollmentAdapter).Lookup(ctx, in.Mobile)
+	if err := ctx.Err(); err != nil {
+		return RunBot{}, err
+	}
+	adapter := r.adapter.(mobileEnrollmentAdapter)
+	// Reserve the number before lookup so concurrent calls cannot both send SMS.
+	r.mu.Lock()
+	if r.mobiles[in.Mobile] {
+		r.mu.Unlock()
+		return RunBot{}, errors.New("mobile is already used by this run")
+	}
+	r.mobiles[in.Mobile] = true
+	r.mu.Unlock()
+	keepReservation := false
+	defer func() {
+		if !keepReservation {
+			r.mu.Lock()
+			delete(r.mobiles, in.Mobile)
+			r.mu.Unlock()
+		}
+	}()
+	status, err := adapter.Lookup(ctx, in.Mobile)
 	if err != nil || (status != "candidate" && status != "exists") {
 		return RunBot{}, errors.New("could not determine mobile account state")
 	}
@@ -68,8 +91,12 @@ func (r *MobileRun) EnrollMobile(ctx context.Context, in MobileEnrollmentInput) 
 	if mode == "login" && status != "exists" {
 		return RunBot{}, errors.New("mobile is not registered")
 	}
-	if (mode == "login" || (mode == "auto" && status == "exists")) && in.Password == "" {
+	register := status == "candidate"
+	if !register && in.Password == "" {
 		return RunBot{}, errors.New("password is required")
+	}
+	if register && !adapter.registrationReady() {
+		return RunBot{}, errors.New("TestBot registration password is not configured")
 	}
 	device := newRequestID()
 	r.mu.Lock()
@@ -77,31 +104,58 @@ func (r *MobileRun) EnrollMobile(ctx context.Context, in MobileEnrollmentInput) 
 	botID := fmt.Sprintf("bot-%03d", r.next)
 	r.mu.Unlock()
 	var identity Identity
-	if mode == "register" || (mode == "auto" && status == "candidate") {
+	started := time.Now().UTC()
+	stage := "password_login"
+	if register {
+		keepReservation = true // Never automatically retry an attempted registration.
 		if err := r.adapter.RequestCode(ctx, in.Mobile, device); err != nil {
+			r.record(botID, "request_code", "failed", started)
 			return RunBot{}, errors.New("verification-code request failed")
 		}
+		r.record(botID, "request_code", "passed", started)
+		started = time.Now().UTC()
+		stage = "go_register"
 		identity, err = r.adapter.RegisterAndLogin(ctx, in.Mobile, device, r.code)
 	} else {
-		identity, err = r.adapter.(mobileEnrollmentAdapter).LoginWithPassword(ctx, in.Mobile, device, in.Password)
+		identity, err = adapter.LoginWithPassword(ctx, in.Mobile, device, in.Password)
 	}
 	if err != nil || identity.UID == 0 || identity.Token == "" {
+		r.record(botID, stage, "failed", started)
 		return RunBot{}, errors.New("registration/login failed")
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.mobiles[in.Mobile] {
-		return RunBot{}, errors.New("mobile is already used by this run")
-	}
 	if r.uids[identity.UID] {
+		r.appendStep(botID, stage, "failed", started)
+		r.mu.Unlock()
 		return RunBot{}, errors.New("mobile account is already used by this run")
 	}
+	bot := RunBot{ID: botID, UID: identity.UID}
 	r.uids[identity.UID] = true
-	r.mobiles[in.Mobile] = true
+	keepReservation = true
+	r.report.Bots = append(r.report.Bots, bot)
+	r.appendStep(botID, stage, "passed", started)
+	r.mu.Unlock()
+	if register {
+		started = time.Now().UTC()
+		if err := adapter.setInitialPassword(ctx, device, identity); err != nil {
+			r.record(botID, "set_password", "failed", started)
+			return RunBot{}, fmt.Errorf("Go registration succeeded for UID %d; first password was not confirmed (see TestBot report)", bot.UID)
+		}
+		r.record(botID, "set_password", "passed", started)
+		started = time.Now().UTC()
+		verified, err := adapter.verifyInitialPassword(ctx, in.Mobile, device)
+		if err != nil || verified.UID != identity.UID || verified.Token == "" {
+			r.record(botID, "verify_password_login", "failed", started)
+			return RunBot{}, fmt.Errorf("Go registration succeeded for UID %d; password login was not verified (see TestBot report)", bot.UID)
+		}
+		r.record(botID, "verify_password_login", "passed", started)
+		identity = verified
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.identities[botID] = identity
 	r.devices[botID] = device
-	r.report.Bots = append(r.report.Bots, RunBot{ID: botID, UID: identity.UID})
-	return RunBot{ID: botID, UID: identity.UID}, nil
+	return bot, nil
 }
 func containsPreflightRange(ranges []PreflightRange, mobile string) bool {
 	for _, r := range ranges {
