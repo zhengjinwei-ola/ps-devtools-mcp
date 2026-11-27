@@ -83,6 +83,7 @@ type processLogService interface {
 
 type Services struct {
 	TestBotRun       *testbot.Run
+	TestBotMobileRun *testbot.MobileRun
 	TestBotPreflight *testbot.DevPreflight
 
 	TestBotPrincipal func(context.Context) string
@@ -103,6 +104,9 @@ func New(services Services) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: Name, Version: Version}, nil)
 	if services.TestBotRun != nil && services.TestBotPrincipal != nil {
 		addRunTools(server, services.TestBotRun, services.TestBotPrincipal)
+	}
+	if services.TestBotMobileRun != nil && services.TestBotPrincipal != nil {
+		addMobileRunTools(server, services.TestBotMobileRun, services.TestBotPrincipal)
 	}
 	if services.TestBotPreflight != nil && services.TestBotPrincipal != nil {
 		addCandidatePreflightTool(server, services.TestBotPreflight, services.TestBotPrincipal)

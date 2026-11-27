@@ -11,6 +11,22 @@ import (
 
 const fixtureCode = "582901"
 
+func TestDevPasswordLoginContract(t *testing.T) {
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if err := req.ParseForm(); err != nil {
+			t.Fatal(err)
+		}
+		if req.Method != http.MethodPost || req.URL.Path != "/account/passwordLogin" || req.URL.Query().Get("package") != "sg.partying.lcb.ios" || req.Header.Get("User-Did") != "test-device" || req.Form.Get("area") != "99" || req.Form.Get("mobile") != "5550100001" || req.Form.Get("password") != sha1Hex("synthetic-password") || req.Form.Has("code") {
+			t.Fatalf("unexpected password login request: method=%s path=%s package=%t did=%t area=%t mobile=%t password=%t code=%t", req.Method, req.URL.Path, req.URL.Query().Get("package") == "sg.partying.lcb.ios", req.Header.Get("User-Did") == "test-device", req.Form.Get("area") == "99", req.Form.Get("mobile") == "5550100001", req.Form.Get("password") == sha1Hex("synthetic-password"), req.Form.Has("code"))
+		}
+		return jsonResponse(200, `{"success":true,"data":{"uid":7,"token":"test-token"}}`), nil
+	})}
+	identity, err := newDevAccountClient(client, "99").LoginWithPassword(context.Background(), "5550100001", "test-device", "synthetic-password")
+	if err != nil || identity.UID != 7 || identity.Token != "test-token" {
+		t.Fatal("expected authenticated test identity")
+	}
+}
+
 func TestDevRunIsolatesBotSessions(t *testing.T) {
 	devices := map[string]string{}
 	tokens := map[string]string{}

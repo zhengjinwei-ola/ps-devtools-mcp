@@ -12,11 +12,11 @@ import (
 )
 
 func TestTestBotRunAcceptsAllAuthenticatedTokens(t *testing.T) {
-	run, err := testbot.NewDevRun(http.DefaultClient, "99", []string{"5550100001"}, "582901")
+	run, err := testbot.NewDevMobileRun(http.DefaultClient, "99", []testbot.PreflightRange{{Prefix: "55501000", From: 1, To: 1}}, "582901")
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := mcpserver.New(mcpserver.Services{TestBotRun: run, TestBotPrincipal: Principal})
+	server := mcpserver.New(mcpserver.Services{TestBotMobileRun: run, TestBotPrincipal: Principal})
 	handler := NewHandler(server, map[string]string{"alice": "alice-secret", "bob": "bob-secret"}, 1, nil)
 	call := func(token, tool, args string) (int, string) {
 		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, tool, args)

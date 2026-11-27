@@ -21,6 +21,97 @@ type enrollmentAdapter interface {
 	RegisterAndLogin(context.Context, string, string, string) (Identity, error)
 }
 
+type mobileEnrollmentAdapter interface {
+	enrollmentAdapter
+	LoginWithPassword(context.Context, string, string, string) (Identity, error)
+	Lookup(context.Context, string) (string, error)
+}
+type MobileEnrollmentInput struct{ Mobile, Password, Mode string }
+type MobileRun struct {
+	*Run
+	reserved []PreflightRange
+	mobiles  map[string]bool
+}
+
+func NewMobileRun(adapter mobileEnrollmentAdapter, area string, reserved []PreflightRange, code string) (*MobileRun, error) {
+	if !digits(area, 1, 4) || !digits(code, 4, 8) || adapter == nil {
+		return nil, errors.New("invalid TestBot mobile enrollment configuration")
+	}
+	if err := validatePreflightRanges(reserved); err != nil {
+		return nil, err
+	}
+	run, err := NewRun([]string{"mobile-enrollment"}, code, adapter)
+	if err != nil {
+		return nil, err
+	}
+	run.fixtures = nil
+	return &MobileRun{Run: run, reserved: append([]PreflightRange(nil), reserved...), mobiles: make(map[string]bool)}, nil
+}
+func (r *MobileRun) EnrollMobile(ctx context.Context, in MobileEnrollmentInput) (RunBot, error) {
+	if !digits(in.Mobile, 6, 15) || in.Mobile[0] == '0' || !containsPreflightRange(r.reserved, in.Mobile) {
+		return RunBot{}, errors.New("mobile is not reserved for TestBot")
+	}
+	mode := in.Mode
+	if mode == "" {
+		mode = "auto"
+	}
+	if mode != "auto" && mode != "register" && mode != "login" {
+		return RunBot{}, errors.New("invalid TestBot enrollment mode")
+	}
+	status, err := r.adapter.(mobileEnrollmentAdapter).Lookup(ctx, in.Mobile)
+	if err != nil || (status != "candidate" && status != "exists") {
+		return RunBot{}, errors.New("could not determine mobile account state")
+	}
+	if mode == "register" && status != "candidate" {
+		return RunBot{}, errors.New("mobile is already registered")
+	}
+	if mode == "login" && status != "exists" {
+		return RunBot{}, errors.New("mobile is not registered")
+	}
+	if (mode == "login" || (mode == "auto" && status == "exists")) && in.Password == "" {
+		return RunBot{}, errors.New("password is required")
+	}
+	device := newRequestID()
+	r.mu.Lock()
+	r.next++
+	botID := fmt.Sprintf("bot-%03d", r.next)
+	r.mu.Unlock()
+	var identity Identity
+	if mode == "register" || (mode == "auto" && status == "candidate") {
+		if err := r.adapter.RequestCode(ctx, in.Mobile, device); err != nil {
+			return RunBot{}, errors.New("verification-code request failed")
+		}
+		identity, err = r.adapter.RegisterAndLogin(ctx, in.Mobile, device, r.code)
+	} else {
+		identity, err = r.adapter.(mobileEnrollmentAdapter).LoginWithPassword(ctx, in.Mobile, device, in.Password)
+	}
+	if err != nil || identity.UID == 0 || identity.Token == "" {
+		return RunBot{}, errors.New("registration/login failed")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.mobiles[in.Mobile] {
+		return RunBot{}, errors.New("mobile is already used by this run")
+	}
+	if r.uids[identity.UID] {
+		return RunBot{}, errors.New("mobile account is already used by this run")
+	}
+	r.uids[identity.UID] = true
+	r.mobiles[in.Mobile] = true
+	r.identities[botID] = identity
+	r.devices[botID] = device
+	r.report.Bots = append(r.report.Bots, RunBot{ID: botID, UID: identity.UID})
+	return RunBot{ID: botID, UID: identity.UID}, nil
+}
+func containsPreflightRange(ranges []PreflightRange, mobile string) bool {
+	for _, r := range ranges {
+		if r.contains(mobile) {
+			return true
+		}
+	}
+	return false
+}
+
 type RunBot struct {
 	ID  string `json:"bot_id"`
 	UID uint64 `json:"uid"`

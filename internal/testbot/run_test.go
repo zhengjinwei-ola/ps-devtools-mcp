@@ -25,6 +25,59 @@ func (s *enrollmentStub) RegisterAndLogin(_ context.Context, account, device, co
 	return Identity{UID: uint64(len(s.calls)), Token: "secret-token"}, nil
 }
 
+func TestRunEnrollmentByMobileSupportsRegisterAndLoginModes(t *testing.T) {
+	// RED: chat-number enrollment must select register/login without using the legacy pool.
+	stub := &mobileEnrollmentStub{}
+	run, err := NewMobileRun(stub, "99", []PreflightRange{{Prefix: "55501000", From: 1, To: 2}}, "582901")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run.EnrollMobile(context.Background(), MobileEnrollmentInput{Mobile: "5550100001", Password: "pw", Mode: "register"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run.EnrollMobile(context.Background(), MobileEnrollmentInput{Mobile: "5550100002", Password: "pw", Mode: "login"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(stub.codes) != 1 || len(stub.passwords) != 1 {
+		t.Fatalf("codes=%d passwords=%d", len(stub.codes), len(stub.passwords))
+	}
+}
+
+func TestRunEnrollmentByMobileRejectsUnauthorizedWithoutUpstream(t *testing.T) {
+	stub := &mobileEnrollmentStub{}
+	run, err := NewMobileRun(stub, "99", []PreflightRange{{Prefix: "55501000", From: 1, To: 2}}, "582901")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run.EnrollMobile(context.Background(), MobileEnrollmentInput{Mobile: "5550100099", Password: "pw", Mode: "auto"}); err == nil {
+		t.Fatal("expected rejection")
+	}
+	if len(stub.codes) != 0 || len(stub.passwords) != 0 || len(stub.lookups) != 0 {
+		t.Fatal("unauthorized mobile reached upstream")
+	}
+}
+
+type mobileEnrollmentStub struct{ codes, passwords, lookups []string }
+
+func (s *mobileEnrollmentStub) RequestCode(context.Context, string, string) error {
+	s.codes = append(s.codes, "code")
+	return nil
+}
+func (s *mobileEnrollmentStub) RegisterAndLogin(context.Context, string, string, string) (Identity, error) {
+	return Identity{UID: 1, Token: "token"}, nil
+}
+func (s *mobileEnrollmentStub) LoginWithPassword(context.Context, string, string, string) (Identity, error) {
+	s.passwords = append(s.passwords, "password")
+	return Identity{UID: 2, Token: "token2"}, nil
+}
+func (s *mobileEnrollmentStub) Lookup(context.Context, string) (string, error) {
+	s.lookups = append(s.lookups, "lookup")
+	if len(s.lookups) == 1 {
+		return "candidate", nil
+	}
+	return "exists", nil
+}
+
 func TestRunEnrollmentAndReport(t *testing.T) {
 	stub := &enrollmentStub{}
 	run, err := NewRun([]string{"fixture-a", "fixture-b", "fixture-c"}, "test-code", stub)

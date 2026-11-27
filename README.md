@@ -30,11 +30,11 @@ TestBot 的手机号和密码仅从环境变量读取，业务 Token 只缓存�
 
 ### 多账号 TestBot（实验功能，默认关闭）
 
-- `create_testbot`：消耗一个运维预留的未注册测试号码，先请求验证码，再走 dev 的验证码登录入口完成注册和登录。每个 Bot 使用独立设备标识和会话。异常或超时后不自动重用号码。
+- `create_testbot`：接收号码段内的聊天号码，`mode=register` 先请求验证码再走 dev 的验证码登录入口完成注册和登录；`mode=login` 走 `/account/passwordLogin`；`mode=auto` 根据只读账号状态选择路径。每个 Bot 使用独立设备标识和会话。异常或超时后不自动重用号码。
 - `call_testbot_request`：携带指定 Bot 的会话调用固定 004 测试域名下已配置的 App 路由，支持 GET/POST、嵌套 JSON（`json_body` 为 JSON 字符串）或表单。不用逐接口登记。所有未分类请求（包括 GET）均需 `confirm_side_effect=true`，不自动重试。
 - `get_testbot_run_report`：返回当前运行的 Bot 清单和已记录步骤（JSON + Markdown）。HTTP 响应不代表业务断言通过；报告不记录手机号、验证码、凭据或原始请求体。
 
-仅在确认短信走 dev 测试通道、号码专供该实例且尚未注册后，设置 `PS_MCP_TESTBOT_RUN_NUMBERS_JSON`（号码字符串数组，最多 16 个）和 `PS_MCP_TESTBOT_RUN_AREA`。新 TestBot 仅支持启用 Token 鉴权的 HTTP 模式；所有有效 MCP Token 共用同一个账号池和脱敏报告，不需要额外指定 owner。配置值放权限受限的环境文件，不提交 Git。当前每进程一个运行，最多 64 次业务请求；重启不保留会话或报告，也不会清理已创建的账号。重启后不要重新配置已消耗的号码。
+仅在确认短信走 dev 测试通道、号码段专供该实例后，设置 `PS_MCP_TESTBOT_RUN_AREA`、`PS_MCP_TESTBOT_PREFLIGHT_RANGES_JSON` 和服务端私有 `PS_MCP_TESTBOT_RUN_VERIFY_CODE`。新 TestBot 仅支持启用 Token 鉴权的 HTTP 模式；所有有效 MCP Token 共用同一个运行和脱敏报告，不需要额外指定 owner。配置值放权限受限的环境文件，不提交 Git。当前每进程一个运行，最多 64 次业务请求；重启不保留会话或报告，也不会清理已创建的账号。
 
 不配置时沿用 `/go/ps/`。可通过 `PS_MCP_TESTBOT_RUN_ROUTE_PREFIXES_JSON` 配置多个已核实的 App 路由段，例如 `'["/go/ps/","/profile/"]'`（`/profile/` 仅为示例）；配置会替换默认值。调用方只能传路径，不能改变域名；不允许根路径授权、MCP 等保留路由或重定向。
 
@@ -44,14 +44,14 @@ TestBot 的手机号和密码仅从环境变量读取，业务 Token 只缓存�
 
 `preflight_testbot_candidates` 接收 `area`（区号字符串）和 `numbers`（1–16 个不重复号码字符串），只使用固定 004 域名的签名 App 请求调用 `POST /account/mobileExist`。返回 `candidates`，每项只有从 1 开始的 `index` 和 `status`：`candidate`、`exists`、`signup_disallowed` 或 `unknown`（查询失败或字段缺失）。整批校验通过后才发起查询。
 
-仅在启用 HTTP Token 鉴权后，通过服务端私有环境的 `PS_MCP_TESTBOT_PREFLIGHT_AREA` 和 `PS_MCP_TESTBOT_PREFLIGHT_RANGES_JSON` 单独开启，不需要配置注册池或验证码。以下仅为格式示例，实际配置必须使用运维确认预留的 004 测试号段：
+仅在启用 HTTP Token 鉴权后，通过服务端私有环境的 `PS_MCP_TESTBOT_PREFLIGHT_AREA` 和 `PS_MCP_TESTBOT_PREFLIGHT_RANGES_JSON` 同时作为聊天号码注册／登录的服务端授权范围；不再配置注册池。以下仅为格式示例，实际配置必须使用运维确认预留的 004 测试号段：
 
 ```sh
 PS_MCP_TESTBOT_PREFLIGHT_AREA=99
 PS_MCP_TESTBOT_PREFLIGHT_RANGES_JSON='[{"prefix":"55501000","from":2,"to":4}]'
 ```
 
-`prefix` 为 4–13 位 ASCII 数字，不能以 `0` 开头；`from` 和 `to` 为 `0`–`99` 的整数，表示闭区间内的两位后缀（例如 `2` 对应 `02`）。`from` 等于 `to` 时只授权一个号码。范围不能重叠，总共最多授权 100 个号码；请求仍须提供完全匹配的区号，且单批最多 16 个号码。HTTP 模式下，未设置或留空新变量时不注册工具；非空但无效的配置会阻止启动。stdio 模式忽略预检配置，不注册该工具。旧的 `PS_MCP_TESTBOT_PREFLIGHT_NUMBERS_JSON` 不再读取；精确号码可迁移为单号码范围。注册池的配置不变。
+`prefix` 为 4–13 位 ASCII 数字，不能以 `0` 开头；`from` 和 `to` 为 `0`–`99` 的整数，表示闭区间内的两位后缀（例如 `2` 对应 `02`）。范围不能重叠，总共最多授权 100 个号码；请求仍须提供完全匹配的区号，且单批最多 16 个号码。HTTP 模式下，未设置或留空新变量时不注册 TestBot 号码工具；非空但无效的配置会阻止启动。stdio 模式忽略预检配置，不注册该工具。旧的 `PS_MCP_TESTBOT_PREFLIGHT_NUMBERS_JSON` 和 `PS_MCP_TESTBOT_RUN_NUMBERS_JSON` 不再读取。
 
 不查询未预留号码：上游 PHP 会记录号码及已存在的账号记录。预检不发码、不登录、不注册，也不验证短信路由、注销限制或保证号码之后仍可注册。
 

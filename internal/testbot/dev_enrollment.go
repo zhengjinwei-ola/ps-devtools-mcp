@@ -43,6 +43,28 @@ func NewDevRun(client *http.Client, area string, numbers []string, code string, 
 	return run, err
 }
 
+func NewDevMobileRun(client *http.Client, area string, ranges []PreflightRange, code string, routeRoots ...string) (*MobileRun, error) {
+	if client == nil || !digits(area, 1, 4) || !digits(code, 4, 8) {
+		return nil, errors.New("invalid TestBot mobile enrollment configuration")
+	}
+	if len(routeRoots) == 0 {
+		routeRoots = []string{"/go/ps/"}
+	}
+	for _, root := range routeRoots {
+		if !validAppRouteRoot(root) {
+			return nil, errors.New("invalid TestBot App route prefix; expected a business path ending in /")
+		}
+	}
+	adapter := newDevAccountClient(client, area)
+	run, err := NewMobileRun(adapter, area, ranges, code)
+	if err == nil {
+		run.client = adapter.client
+		run.signer = adapter.signer
+		run.routeRoots = append([]string(nil), routeRoots...)
+	}
+	return run, err
+}
+
 func digits(value string, min, max int) bool {
 	return len(value) >= min && len(value) <= max && strings.IndexFunc(value, func(r rune) bool { return r < '0' || r > '9' }) == -1
 }
@@ -61,6 +83,41 @@ func newDevAccountClient(client *http.Client, area string) *devEnrollment {
 	return &devEnrollment{client: &isolated, area: area, signer: signer}
 }
 
+func (a *devEnrollment) Lookup(ctx context.Context, mobile string) (string, error) {
+	raw, err := a.post(ctx, "/account/mobileExist", newRequestID(), map[string]string{"format": "json"}, url.Values{"area": {a.area}, "mobile": {mobile}})
+	if err != nil {
+		return "", err
+	}
+	var data struct {
+		Exist       *bool `json:"exist"`
+		AllowSignup *bool `json:"allow_sign_up"`
+	}
+	if json.Unmarshal(raw, &data) != nil || data.Exist == nil || data.AllowSignup == nil {
+		return "", errors.New("invalid account state")
+	}
+	if *data.Exist {
+		return "exists", nil
+	}
+	if *data.AllowSignup {
+		return "candidate", nil
+	}
+	return "unknown", nil
+}
+
+func (a *devEnrollment) LoginWithPassword(ctx context.Context, mobile, device, password string) (Identity, error) {
+	raw, err := a.post(ctx, "/account/passwordLogin", device, nil, url.Values{"area": {a.area}, "mobile": {mobile}, "password": {sha1Hex(password)}})
+	if err != nil {
+		return Identity{}, err
+	}
+	var data struct {
+		UID   uint64 `json:"uid"`
+		Token string `json:"token"`
+	}
+	if json.Unmarshal(raw, &data) != nil || data.UID == 0 || data.Token == "" {
+		return Identity{}, errors.New("invalid login response")
+	}
+	return Identity{UID: data.UID, Token: data.Token}, nil
+}
 func (a *devEnrollment) RequestCode(ctx context.Context, mobile, device string) error {
 	_, err := a.post(ctx, "/account/sendVerifyCode", device, nil, url.Values{"area": {a.area}, "mobile": {mobile}, "type": {"PhoneCodeType.register"}})
 	return err
