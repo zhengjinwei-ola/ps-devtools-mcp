@@ -142,9 +142,8 @@ func main() {
 		ProcessLogs: processlogs.Unavailable{},
 	}
 	if raw := os.Getenv("PS_MCP_TESTBOT_RUN_NUMBERS_JSON"); raw != "" {
-		owner := os.Getenv("PS_MCP_TESTBOT_RUN_OWNER")
-		if config.Transport != appconfig.TransportHTTP || owner == "" || config.AuthTokens[owner] == "" {
-			logger.Fatal("TestBot run requires HTTP and a named PS_MCP_TESTBOT_RUN_OWNER token")
+		if config.Transport != appconfig.TransportHTTP || len(config.AuthTokens) == 0 {
+			logger.Fatal("TestBot run requires HTTP and MCP token authentication")
 		}
 		var numbers []string
 		if json.Unmarshal([]byte(raw), &numbers) != nil {
@@ -162,7 +161,6 @@ func main() {
 		if err != nil {
 			logger.Fatal(err)
 		}
-		services.TestBotOwner = owner
 		services.TestBotPrincipal = httptransport.Principal
 	}
 	if config.ProcessLogsConfig != "" {

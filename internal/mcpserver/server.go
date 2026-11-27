@@ -82,8 +82,8 @@ type processLogService interface {
 }
 
 type Services struct {
-	TestBotRun       *testbot.Run
-	TestBotOwner     string
+	TestBotRun *testbot.Run
+
 	TestBotPrincipal func(context.Context) string
 	DB               queryService
 	Redis            redisQueryService
@@ -101,7 +101,7 @@ type Services struct {
 func New(services Services) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: Name, Version: Version}, nil)
 	if services.TestBotRun != nil && services.TestBotPrincipal != nil {
-		addRunTools(server, services.TestBotRun, services.TestBotOwner, services.TestBotPrincipal)
+		addRunTools(server, services.TestBotRun, services.TestBotPrincipal)
 	}
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "query_test_db",

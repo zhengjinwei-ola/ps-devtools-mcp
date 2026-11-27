@@ -18,9 +18,9 @@ type runReportOutput struct {
 	Markdown string            `json:"markdown"`
 }
 
-func addRunTools(server *mcp.Server, run *testbot.Run, owner string, principal func(context.Context) string) {
+func addRunTools(server *mcp.Server, run *testbot.Run, principal func(context.Context) string) {
 	check := func(ctx context.Context) error {
-		if owner == "" || principal(ctx) != owner {
+		if principal(ctx) == "" {
 			return errors.New("TestBot run is not available to this caller")
 		}
 		return nil

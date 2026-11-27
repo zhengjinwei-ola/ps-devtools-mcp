@@ -34,7 +34,7 @@ TestBot 的手机号和密码仅从环境变量读取，业务 Token 只缓存�
 - `call_testbot_request`：携带指定 Bot 的会话调用固定 004 测试域名下已配置的 App 路由，支持 GET/POST、嵌套 JSON（`json_body` 为 JSON 字符串）或表单。不用逐接口登记。所有未分类请求（包括 GET）均需 `confirm_side_effect=true`，不自动重试。
 - `get_testbot_run_report`：返回当前运行的 Bot 清单和已记录步骤（JSON + Markdown）。HTTP 响应不代表业务断言通过；报告不记录手机号、验证码、凭据或原始请求体。
 
-仅在确认短信走 dev 测试通道、号码专供该实例且尚未注册后，设置 `PS_MCP_TESTBOT_RUN_NUMBERS_JSON`（号码字符串数组，最多 16 个）和 `PS_MCP_TESTBOT_RUN_AREA`。`PS_MCP_TESTBOT_RUN_OWNER` 必须是 `PS_MCP_AUTH_TOKENS_JSON` 中专供 Hermes 的命名项。配置值放权限受限的环境文件，不提交 Git。当前每进程一个运行，最多 64 次业务请求；重启不保留会话或报告，也不会清理已创建的账号。重启后不要重新配置已消耗的号码。
+仅在确认短信走 dev 测试通道、号码专供该实例且尚未注册后，设置 `PS_MCP_TESTBOT_RUN_NUMBERS_JSON`（号码字符串数组，最多 16 个）和 `PS_MCP_TESTBOT_RUN_AREA`。新 TestBot 仅支持启用 Token 鉴权的 HTTP 模式；所有有效 MCP Token 共用同一个账号池和脱敏报告，不需要额外指定 owner。配置值放权限受限的环境文件，不提交 Git。当前每进程一个运行，最多 64 次业务请求；重启不保留会话或报告，也不会清理已创建的账号。重启后不要重新配置已消耗的号码。
 
 不配置时沿用 `/go/ps/`。可通过 `PS_MCP_TESTBOT_RUN_ROUTE_PREFIXES_JSON` 配置多个已核实的 App 路由段，例如 `'["/go/ps/","/profile/"]'`（`/profile/` 仅为示例）；配置会替换默认值。调用方只能传路径，不能改变域名；不允许根路径授权、MCP 等保留路由或重定向。
 
