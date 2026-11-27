@@ -80,6 +80,8 @@ ps-devtools-mcp/scripts/deploy-server.sh
 - `ps-devtools-mcp`：自举部署 MCP 服务自身
 - `all`：同上（单一进程）
 
+配置现有 Slack Webhook 后，自部署的成功通知由部署脚本在 Supervisor 确认进程 `RUNNING` 后发送，避免 MCP 重启时丢失。通知失败不会触发回滚。部署 ID 查询行为不变。发布此修复时，需要同步更新 004 上实际执行的部署脚本，不能只更新 MCP 二进制。
+
 同一次部署可传多个选择器；每个服务只拉取和编译一次，再统一重启选中的进程。
 
 ## 部署规则

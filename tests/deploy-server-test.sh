@@ -194,4 +194,68 @@ failure_output=$(
 	exit 1
 }
 
+curl() {
+	printf '%s\n' "$*" >&3
+	printf '%s' "$slack_http_status"
+}
+service="ps-devtools-mcp"
+PS_MCP_SLACK_DEPLOY_WEBHOOK_URL="https://hooks.slack.com/services/test"
+slack_http_status=200
+slack_payload=$(notify_self_deploy_success abc1234 3>&1)
+[[ "$slack_payload" == *"abc1234"* && "$slack_payload" == *"Slack success sent"* ]] || {
+	printf 'self-deploy Slack payload did not contain revision\n' >&2
+	exit 1
+}
+[[ "$slack_payload" != *"$PS_MCP_SLACK_DEPLOY_WEBHOOK_URL"* ]]
+slack_http_status=302
+[[ "$(notify_self_deploy_success abc1234 3>&1)" == *"Slack success failed"* ]]
+[[ -z "$(service=psl-be-room notify_self_deploy_success abc1234 3>&1)" ]]
+[[ -z "$(PS_MCP_SLACK_DEPLOY_WEBHOOK_URL= notify_self_deploy_success abc1234 3>&1)" ]]
+
+# Exercise main without touching Supervisor, Git, or the network. Use a
+# pipe with no reader to model the MCP process exiting during self-restart.
+python3 - "$TEST_DIR/../scripts/deploy-server.sh" <<'PY'
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+script = r'''
+source "$1"
+parse_args() { action=deploy; service=ps-devtools-mcp; }
+for step in configure_service assert_test_host resolve_processes print_plan flock \
+    prepare_source build_source prepare_backup install_release prune_old_backups; do
+    eval "$step() { :; }"
+done
+build_dir=$2
+outcome=$4
+restart_and_verify() { printf 'ps-devtools-mcp RUNNING\n'; [[ "$outcome" == success ]]; }
+curl() { printf 'called\n' >>"$build_dir/slack-calls"; printf 200; }
+PS_MCP_SLACK_DEPLOY_WEBHOOK_URL=https://hooks.slack.com/services/test
+# Close the original output only once deployment reaches restart.
+register_new_processes() { exec 1>&4 2>&4; }
+main
+'''
+
+with tempfile.TemporaryDirectory() as directory:
+    Path(directory, '.deploy-revision').write_text('abc1234\n')
+    isolated_script = Path(directory, 'deploy-server.sh')
+    isolated_script.write_text(Path(sys.argv[1]).read_text().replace('/tmp/deploy-server.', '${build_dir}/deploy-server.'))
+    read_fd, write_fd = os.pipe()
+    os.close(read_fd)
+    try:
+        for outcome, expected in [('success', (0, 1)), ('failure', (1, 0))]:
+            calls = Path(directory, 'slack-calls')
+            calls.write_text('')
+            result = subprocess.run(
+                ['bash', '-c', 'exec 4>&"$3"; ' + script, 'test', str(isolated_script), directory, str(write_fd), outcome],
+                pass_fds=(write_fd,), capture_output=True, text=True,
+            )
+            assert (result.returncode, calls.read_text().splitlines().count('called')) == expected, result
+    finally:
+        os.close(write_fd)
+
+PY
+
 printf 'deploy-server tests passed\n'

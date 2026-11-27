@@ -277,7 +277,27 @@ func (s *Service) deploy(ctx context.Context, input DeploymentInput, observe fun
 			}
 		}
 	}
-	s.notifyAndObserve(DeploymentNotification{Status: status, Service: input.Service, Processes: input.Processes, SkipTests: input.SkipTests, Duration: time.Since(startedAt), Smoke: smoke}, observe)
+	event := DeploymentNotification{Status: status, Service: input.Service, Processes: input.Processes, SkipTests: input.SkipTests, Duration: time.Since(startedAt), Smoke: smoke}
+	if status == DeploymentSucceeded && input.Service == "ps-devtools-mcp" {
+		// A new script owns the success notification. Retain the existing
+		// fallback for older scripts that emit neither delivery marker.
+		for _, line := range strings.Split(output.Output, "\n") {
+			var delivery NotificationDelivery
+			switch line {
+			case "[deploy-server] self-deploy Slack success sent":
+				delivery.Status = "sent"
+			case "[deploy-server] self-deploy Slack success failed":
+				delivery = NotificationDelivery{Status: "failed", Error: "deploy script could not confirm Slack delivery"}
+			default:
+				continue
+			}
+			if observe != nil {
+				observe(DeploymentEvent{Notification: event, Delivery: delivery})
+			}
+			return output, err
+		}
+	}
+	s.notifyAndObserve(event, observe)
 	return output, err
 }
 

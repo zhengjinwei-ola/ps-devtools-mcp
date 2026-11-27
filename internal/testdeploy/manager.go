@@ -162,8 +162,8 @@ func (m *Manager) Start(_ context.Context, input DeploymentInput) (StartDeployme
 // 部署脚本通过 Setpgid 运行在独立进程组，天然跨越 MCP 进程重启；进程退出时
 // 若取消任务上下文，SIGTERM 会把脚本杀死在 supervisorctl restart 的
 // stop/start 之间（自部署场景下进程因此停在 STOPPED）；若等待脚本结束，
-// 则与正在等进程重启完成的脚本互等死锁。代价是这些部署的终态 Slack 通知
-// 随进程退出丢失；配置了历史落盘时终态任务仍可在重启后查询。
+// 则与正在等进程重启完成的脚本互等死锁。自部署成功的 Slack 通知由脚本负责；
+// 其他进程内终态处理仍可能随进程退出丢失。
 func (m *Manager) ShutdownDetached() []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()

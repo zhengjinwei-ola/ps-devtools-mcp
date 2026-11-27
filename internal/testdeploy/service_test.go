@@ -108,6 +108,23 @@ func TestDeployNotifiesCompilingDeployingAndSucceeded(t *testing.T) {
 	}
 }
 
+func TestSelfDeployDoesNotDuplicateScriptSuccessNotification(t *testing.T) {
+	runner := &fakeRunner{output: "[deploy-server] self-deploy Slack success sent\n", reachDeployPhase: true}
+	notifier := &fakeNotifier{}
+	service := NewServiceWithRunnerAndNotifier(runner, notifier, log.New(io.Discard, "", 0))
+	var delivery NotificationDelivery
+	_, err := service.deploy(context.Background(), DeploymentInput{
+		Service: "ps-devtools-mcp", Processes: []string{"ps-devtools-mcp"},
+	}, func(event DeploymentEvent) {
+		if event.Notification.Status == DeploymentSucceeded {
+			delivery = event.Delivery
+		}
+	})
+	if err != nil || len(notifier.events) != 2 || delivery.Status != "sent" {
+		t.Fatalf("err=%v, notifications=%v, success delivery=%+v", err, notifier.events, delivery)
+	}
+}
+
 func TestDeployFailureNotificationDoesNotReplaceDeployError(t *testing.T) {
 	deployErr := errors.New("exit status 128")
 	runner := &fakeRunner{output: "remote failure\n", err: deployErr}

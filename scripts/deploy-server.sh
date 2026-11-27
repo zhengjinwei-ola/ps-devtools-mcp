@@ -57,6 +57,27 @@ log() {
 	printf '[deploy-server] %s\n' "$*"
 }
 
+notify_self_deploy_success() {
+	local webhook_url=${PS_MCP_SLACK_DEPLOY_WEBHOOK_URL:-}
+	local revision=$1 payload status
+
+	[[ "$service" == "ps-devtools-mcp" ]] || return 0
+	[[ -n "$webhook_url" ]] || return 0
+	# Use only the configured Slack endpoint. Pass the secret over stdin, not
+	# argv, and ignore ~/.curlrc so local settings cannot enable redirects.
+	if [[ ! "$webhook_url" =~ ^https://hooks\.slack\.com/(services|triggers)/[a-zA-Z0-9_/-]+$ || ! "$revision" =~ ^[0-9a-f]{7,40}$ ]]; then
+		log "self-deploy Slack success failed" 2>/dev/null || true
+		return 0
+	fi
+	payload=$(printf '{"text":"✅ *【部署成功】ps-devtools-mcp 已上线*\\n• Revision：`%s`"}' "$revision")
+	if status=$(curl -q -s --max-time 5 -H 'Content-Type: application/json' --data "$payload" \
+		-o /dev/null -w '%{http_code}' --config - 2>/dev/null <<<"url = \"$webhook_url\"") && [[ "$status" == 2[0-9][0-9] ]]; then
+		log "self-deploy Slack success sent" 2>/dev/null || true
+	else
+		log "self-deploy Slack success failed" 2>/dev/null || true
+	fi
+}
+
 die() {
 	printf '[deploy-server] ERROR: %s\n' "$*" >&2
 	exit 1
@@ -616,6 +637,7 @@ print_plan() {
 }
 
 main() {
+	local restart_output revision
 	parse_args "$@"
 	if [[ "$action" == "list" ]]; then
 		allowed_services
@@ -663,11 +685,29 @@ main() {
 	prepare_backup
 	install_release
 	register_new_processes
-	restart_and_verify
+	if [[ "$service" == "ps-devtools-mcp" ]]; then
+		# The MCP parent owns the output pipes and can exit mid-restart.
+		# Capture supervisor output locally so a broken pipe cannot prevent
+		# the RUNNING check or turn a healthy restart into a rollback.
+		trap '' PIPE
+		if ! restart_output=$(restart_and_verify 2>&1); then
+			(printf '%s\n' "$restart_output") 2>/dev/null || exec >/dev/null 2>&1
+			die "ps-devtools-mcp restart verification failed"
+		fi
+		(printf '%s\n' "$restart_output") 2>/dev/null || exec >/dev/null 2>&1
+	else
+		restart_and_verify
+	fi
 	# The release is healthy at this point. Backup retention is housekeeping and
 	# must not roll back a successful deployment if cleanup itself fails.
 	deployed=false
-	log "deployment completed: $(<"$build_dir/.deploy-revision")"
+	revision=$(<"$build_dir/.deploy-revision")
+	if [[ "$service" == "ps-devtools-mcp" ]]; then
+		log "deployment completed: $revision" 2>/dev/null || true
+		notify_self_deploy_success "$revision"
+	else
+		log "deployment completed: $revision"
+	fi
 	prune_old_backups "$RELEASE_ROOT/$service" "$keep_backups"
 }
 
