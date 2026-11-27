@@ -33,15 +33,11 @@ func NewDevRun(client *http.Client, area string, numbers []string, code string, 
 			return nil, errors.New("invalid TestBot reserved number")
 		}
 	}
-	isolated := *client
-	isolated.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	isolated.Jar = nil
-	signer := &Service{config: Config{BaseURL: devOrigin, LoginQuery: map[string]string{"package": "sg.partying.lcb.ios", "v": "1", "_ipv": "0", "_platform": "ios", "_index": "43", "_model": "iPhone", "_abi": ""}}}
-	adapter := &devEnrollment{client: &isolated, area: area, signer: signer}
+	adapter := newDevAccountClient(client, area)
 	run, err := NewRun(numbers, code, adapter)
 	if err == nil {
-		run.client = &isolated
-		run.signer = signer
+		run.client = adapter.client
+		run.signer = adapter.signer
 		run.routeRoots = append([]string(nil), routeRoots...)
 	}
 	return run, err
@@ -57,58 +53,63 @@ type devEnrollment struct {
 	signer *Service
 }
 
+func newDevAccountClient(client *http.Client, area string) *devEnrollment {
+	isolated := *client
+	isolated.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	isolated.Jar = nil
+	signer := &Service{config: Config{BaseURL: devOrigin, LoginQuery: map[string]string{"package": "sg.partying.lcb.ios", "v": "1", "_ipv": "0", "_platform": "ios", "_index": "43", "_model": "iPhone", "_abi": ""}}}
+	return &devEnrollment{client: &isolated, area: area, signer: signer}
+}
+
 func (a *devEnrollment) RequestCode(ctx context.Context, mobile, device string) error {
-	_, err := a.post(ctx, "/account/sendVerifyCode", device, url.Values{"area": {a.area}, "mobile": {mobile}, "type": {"PhoneCodeType.register"}})
+	_, err := a.post(ctx, "/account/sendVerifyCode", device, nil, url.Values{"area": {a.area}, "mobile": {mobile}, "type": {"PhoneCodeType.register"}})
 	return err
 }
 
 func (a *devEnrollment) RegisterAndLogin(ctx context.Context, mobile, device, code string) (Identity, error) {
-	reply, err := a.post(ctx, "/account/login", device, url.Values{"area": {a.area}, "mobile": {mobile}, "code": {code}})
-	return reply.Data, err
+	raw, err := a.post(ctx, "/account/login", device, nil, url.Values{"area": {a.area}, "mobile": {mobile}, "code": {code}})
+	if err != nil {
+		return Identity{}, err
+	}
+	var data struct {
+		UID   uint64 `json:"uid"`
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return Identity{}, err
+	}
+	return Identity{UID: data.UID, Token: data.Token}, nil
 }
 
-func (a *devEnrollment) post(ctx context.Context, path, device string, form url.Values) (reply struct {
-	Success bool
-	Data    Identity
-}, err error) {
+func (a *devEnrollment) post(ctx context.Context, path, device string, query map[string]string, form url.Values) (json.RawMessage, error) {
 	// Use the same client profile and existing signer as the legacy TestBot.
-	target, err := a.signer.buildURL(path, a.signer.legacySignedQuery(nil))
+	target, err := a.signer.buildURL(path, a.signer.legacySignedQuery(query))
 	if err != nil {
-		return reply, err
+		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, strings.NewReader(form.Encode()))
 	if err != nil {
-		return reply, err
+		return nil, err
 	}
 	applyDevice(req, device)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := a.client.Do(req)
 	if err != nil {
-		return reply, err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	raw, err := readLimited(resp.Body, defaultMaxResponseBytes)
 	if err != nil {
-		return reply, err
+		return nil, err
 	}
 	var payload struct {
 		Success bool            `json:"success"`
 		Data    json.RawMessage `json:"data"`
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 || json.Unmarshal(raw, &payload) != nil || !payload.Success {
-		return reply, errors.New("account endpoint rejected request")
+		return nil, errors.New("account endpoint rejected request")
 	}
-	if path == "/account/login" {
-		var data struct {
-			UID   uint64 `json:"uid"`
-			Token string `json:"token"`
-		}
-		if err := json.Unmarshal(payload.Data, &data); err != nil {
-			return reply, err
-		}
-		reply.Data = Identity{UID: data.UID, Token: data.Token}
-	}
-	return reply, nil
+	return payload.Data, nil
 }
 
 func applyDevice(req *http.Request, device string) {

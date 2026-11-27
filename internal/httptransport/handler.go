@@ -36,7 +36,7 @@ func NewHandler(server *mcp.Server, tokens map[string]string, maxConcurrent int,
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
-	mux.Handle("/mcp", authenticate(tokens, limitConcurrent(maxConcurrent, streamable), logger))
+	mux.Handle("/mcp", authenticate(tokens, limitConcurrent(maxConcurrent, validateMCPEnvelope(streamable)), logger))
 	return mux
 }
 

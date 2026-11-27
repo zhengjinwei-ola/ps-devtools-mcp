@@ -40,6 +40,21 @@ TestBot 的手机号和密码仅从环境变量读取，业务 Token 只缓存�
 
 启用 TestBot 时必须由服务端私有环境注入 `PS_MCP_TESTBOT_RUN_VERIFY_CODE`，接受 4–8 位数字，无默认值。不要把实际值写入 Git、日志或 MCP 请求。
 
+### 批量候选只读预检（默认关闭）
+
+`preflight_testbot_candidates` 接收 `area`（区号字符串）和 `numbers`（1–16 个不重复号码字符串），只使用固定 004 域名的签名 App 请求调用 `POST /account/mobileExist`。返回 `candidates`，每项只有从 1 开始的 `index` 和 `status`：`candidate`、`exists`、`signup_disallowed` 或 `unknown`（查询失败或字段缺失）。整批校验通过后才发起查询。
+
+仅在启用 HTTP Token 鉴权后，通过服务端私有环境的 `PS_MCP_TESTBOT_PREFLIGHT_AREA` 和 `PS_MCP_TESTBOT_PREFLIGHT_RANGES_JSON` 单独开启，不需要配置注册池或验证码。以下仅为格式示例，实际配置必须使用运维确认预留的 004 测试号段：
+
+```sh
+PS_MCP_TESTBOT_PREFLIGHT_AREA=99
+PS_MCP_TESTBOT_PREFLIGHT_RANGES_JSON='[{"prefix":"55501000","from":2,"to":4}]'
+```
+
+`prefix` 为 4–13 位 ASCII 数字，不能以 `0` 开头；`from` 和 `to` 为 `0`–`99` 的整数，表示闭区间内的两位后缀（例如 `2` 对应 `02`）。`from` 等于 `to` 时只授权一个号码。范围不能重叠，总共最多授权 100 个号码；请求仍须提供完全匹配的区号，且单批最多 16 个号码。HTTP 模式下，未设置或留空新变量时不注册工具；非空但无效的配置会阻止启动。stdio 模式忽略预检配置，不注册该工具。旧的 `PS_MCP_TESTBOT_PREFLIGHT_NUMBERS_JSON` 不再读取；精确号码可迁移为单号码范围。注册池的配置不变。
+
+不查询未预留号码：上游 PHP 会记录号码及已存在的账号记录。预检不发码、不登录、不注册，也不验证短信路由、注销限制或保证号码之后仍可注册。
+
 ## 架构
 
 ```text

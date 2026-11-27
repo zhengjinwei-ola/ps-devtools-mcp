@@ -82,7 +82,8 @@ type processLogService interface {
 }
 
 type Services struct {
-	TestBotRun *testbot.Run
+	TestBotRun       *testbot.Run
+	TestBotPreflight *testbot.DevPreflight
 
 	TestBotPrincipal func(context.Context) string
 	DB               queryService
@@ -102,6 +103,9 @@ func New(services Services) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: Name, Version: Version}, nil)
 	if services.TestBotRun != nil && services.TestBotPrincipal != nil {
 		addRunTools(server, services.TestBotRun, services.TestBotPrincipal)
+	}
+	if services.TestBotPreflight != nil && services.TestBotPrincipal != nil {
+		addCandidatePreflightTool(server, services.TestBotPreflight, services.TestBotPrincipal)
 	}
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "query_test_db",

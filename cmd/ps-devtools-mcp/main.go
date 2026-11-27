@@ -163,6 +163,22 @@ func main() {
 		}
 		services.TestBotPrincipal = httptransport.Principal
 	}
+	if raw := os.Getenv("PS_MCP_TESTBOT_PREFLIGHT_RANGES_JSON"); raw != "" && config.Transport == appconfig.TransportHTTP {
+		if len(config.AuthTokens) == 0 && config.AuthToken == "" {
+			logger.Fatal("TestBot preflight requires HTTP and MCP token authentication")
+		}
+		ranges, err := testbot.ParsePreflightRanges(raw)
+		if err != nil {
+			logger.Fatalf("PS_MCP_TESTBOT_PREFLIGHT_RANGES_JSON: %v", err)
+		}
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.Proxy = nil
+		services.TestBotPreflight, err = testbot.NewDevPreflight(&http.Client{Timeout: defaultTimeout, Transport: transport}, os.Getenv("PS_MCP_TESTBOT_PREFLIGHT_AREA"), ranges)
+		if err != nil {
+			logger.Fatal(err)
+		}
+		services.TestBotPrincipal = httptransport.Principal
+	}
 	if config.ProcessLogsConfig != "" {
 		logsConfig, err := processlogs.LoadConfig(config.ProcessLogsConfig)
 		if err != nil {
