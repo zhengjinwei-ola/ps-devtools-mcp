@@ -214,5 +214,6 @@ func applyDevice(req *http.Request, device string) {
 	req.Header.Set("User-Agent", "Xs ios V3.8.0.0 / Js V1.0.0.0 / Login V1")
 	req.Header.Set("User-Did", device)
 	req.Header.Set("User-Tag", device)
+	req.Header.Set("User-Language", "zh_cn")
 	req.Header.Set("Accept", "application/json")
 }
