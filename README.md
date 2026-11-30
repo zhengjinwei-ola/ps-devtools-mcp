@@ -31,7 +31,7 @@ TestBot 的手机号和密码仅从环境变量读取，业务 Token 只缓存�
 ### 多账号 TestBot（实验功能，默认关闭）
 
 - `create_testbot`：接收预留号段内的号码。新号依次请求验证码、调用 `/go/ps/account/mobileRegister` 注册、用本次登录态调用 `/account/setPassword`，再用 `/account/passwordLogin` 核对同一 UID。`mode=login` 直接走密码登录，`mode=auto` 根据只读账号状态选择路径。现有账号不走设密。注册已返回 UID 但后续失败时，报告保留 UID 和失败阶段，不开放 Bot 会话，也不自动重试。
-- `call_testbot_request`：携带指定 Bot 的会话调用固定 004 测试域名下已配置的 App 路由，支持 GET/POST、嵌套 JSON（`json_body` 为 JSON 字符串）或表单。不用逐接口登记。所有未分类请求（包括 GET）均需 `confirm_side_effect=true`，不自动重试。
+- `call_testbot_request`：携带指定 Bot 的会话调用固定 004 测试域名下已配置的 App 路由，支持 GET/POST、嵌套 JSON（`json_body` 为 JSON 字符串）或表单。可选 `client_version`（如 `3.14.0.0`），仅为本次请求设置 App 版本，不传保留 `3.8.0.0`，不影响 Bot 登录。不用逐接口登记。所有未分类请求（包括 GET）均需 `confirm_side_effect=true`，不自动重试。
 - `get_testbot_run_report`：返回当前运行的 Bot 清单和已记录步骤（JSON + Markdown）。HTTP 响应不代表业务断言通过；报告不记录手机号、验证码、凭据或原始请求体。
 
 仅在确认短信走 dev 测试通道、号码段专供该实例后，设置 `PS_MCP_TESTBOT_PREFLIGHT_AREA`、`PS_MCP_TESTBOT_PREFLIGHT_RANGES_JSON` 和服务端私有 `PS_MCP_TESTBOT_RUN_VERIFY_CODE`。新 TestBot 仅支持启用 Token 鉴权的 HTTP 模式；所有有效 MCP Token 共用同一个运行和脱敏报告，不需要额外指定 owner。配置值放权限受限的环境文件，不提交 Git。当前每进程一个运行，最多 64 次业务请求；重启不保留会话或报告，也不会清理已创建的账号。

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,6 +15,19 @@ import (
 )
 
 var clientRoute = regexp.MustCompile(`^/[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$`)
+var clientVersionPattern = regexp.MustCompile(`^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}$`)
+
+func validClientVersion(version string) bool {
+	if !clientVersionPattern.MatchString(version) {
+		return false
+	}
+	for _, part := range strings.Split(version, ".") {
+		if _, err := strconv.ParseUint(part, 10, 8); err != nil {
+			return false
+		}
+	}
+	return true
+}
 
 func validAppRouteRoot(root string) bool {
 	if len(root) >= 256 || !strings.HasSuffix(root, "/") || !clientRoute.MatchString(strings.TrimSuffix(root, "/")) {
@@ -41,13 +55,14 @@ func (r *Run) allowsAppPath(path string) bool {
 }
 
 type RunRequest struct {
-	BotID   string            `json:"bot_id"`
-	Method  string            `json:"method"`
-	Path    string            `json:"path"`
-	Query   map[string]string `json:"query,omitempty"`
-	JSON    string            `json:"json_body,omitempty"`
-	Form    map[string]string `json:"form,omitempty"`
-	Confirm bool              `json:"confirm_side_effect"`
+	BotID         string            `json:"bot_id"`
+	Method        string            `json:"method"`
+	Path          string            `json:"path"`
+	Query         map[string]string `json:"query,omitempty"`
+	JSON          string            `json:"json_body,omitempty"`
+	Form          map[string]string `json:"form,omitempty"`
+	Confirm       bool              `json:"confirm_side_effect"`
+	ClientVersion string            `json:"client_version,omitempty" jsonschema:"App version for this request only, e.g. 3.14.0.0; defaults to 3.8.0.0"`
 }
 
 func (r *Run) Call(ctx context.Context, in RunRequest) (CallOutput, error) {
@@ -59,6 +74,12 @@ func (r *Run) Call(ctx context.Context, in RunRequest) (CallOutput, error) {
 	}
 	if in.Method != http.MethodGet && in.Method != http.MethodPost {
 		return CallOutput{}, errors.New("expected GET or POST")
+	}
+	version := in.ClientVersion
+	if version == "" {
+		version = defaultNativeVersion
+	} else if !validClientVersion(version) {
+		return CallOutput{}, errors.New("invalid client_version: expected four decimal components from 0 to 255 without leading zeros")
 	}
 	if (in.JSON != "" && (in.Form != nil || !json.Valid([]byte(in.JSON)))) || (in.Method == http.MethodGet && (in.JSON != "" || in.Form != nil)) {
 		return CallOutput{}, errors.New("invalid request body")
@@ -96,7 +117,7 @@ func (r *Run) Call(ctx context.Context, in RunRequest) (CallOutput, error) {
 	if err != nil {
 		return CallOutput{}, errors.New("invalid App request")
 	}
-	applyDevice(req, device)
+	applyDevice(req, device, version)
 	req.Header.Set("User-Token", identity.Token)
 	if body != "" {
 		req.Header.Set("Content-Type", media)

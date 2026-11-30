@@ -186,7 +186,7 @@ func (a *devEnrollment) postWithToken(ctx context.Context, path, device, token s
 	if err != nil {
 		return nil, err
 	}
-	applyDevice(req, device)
+	applyDevice(req, device, defaultNativeVersion)
 	if token != "" {
 		req.Header.Set("User-Token", token)
 	}
@@ -210,8 +210,10 @@ func (a *devEnrollment) postWithToken(ctx context.Context, path, device, token s
 	return payload.Data, nil
 }
 
-func applyDevice(req *http.Request, device string) {
-	req.Header.Set("User-Agent", "Xs ios V3.8.0.0 / Js V1.0.0.0 / Login V1")
+const defaultNativeVersion = "3.8.0.0"
+
+func applyDevice(req *http.Request, device, version string) {
+	req.Header.Set("User-Agent", "Xs ios V"+version+" / Js V1.0.0.0 / Login V1")
 	req.Header.Set("User-Did", device)
 	req.Header.Set("User-Tag", device)
 	req.Header.Set("User-Language", "zh_cn")

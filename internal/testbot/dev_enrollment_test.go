@@ -31,6 +31,7 @@ func TestDevRunIsolatesBotSessions(t *testing.T) {
 	devices := map[string]string{}
 	tokens := map[string]string{}
 	calls := 0
+	var appVersions []string
 	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		calls++
 		if req.URL.Scheme+"://"+req.URL.Host != devOrigin {
@@ -58,6 +59,7 @@ func TestDevRunIsolatesBotSessions(t *testing.T) {
 			tokens[device] = token
 			return jsonResponse(200, fmt.Sprintf(`{"success":true,"data":{"uid":%d,"token":%q}}`, calls, token)), nil
 		case "/go/ps/example/check", "/profile/example/check":
+			appVersions = append(appVersions, req.Header.Get("User-Agent"))
 			if token := tokens[device]; token == "" || req.Header.Get("User-Token") != token {
 				t.Fatal("mismatched bot session")
 			}
@@ -80,12 +82,28 @@ func TestDevRunIsolatesBotSessions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		out, err := run.Call(context.Background(), RunRequest{BotID: bot.ID, Method: "POST", Path: path, JSON: `{"nested":{"value":7}}`, Confirm: true})
-		if err != nil || out.StatusCode != 200 || out.RequestID == "" {
-			t.Fatalf("call: %+v %v", out, err)
+		in := RunRequest{BotID: bot.ID, Method: "POST", Path: path, JSON: `{"nested":{"value":7}}`, Confirm: true}
+		for _, version := range []string{"3.14.0.0", ""} {
+			in.ClientVersion = version
+			out, err := run.Call(context.Background(), in)
+			if err != nil || out.StatusCode != 200 || out.RequestID == "" {
+				t.Fatalf("call: %+v %v", out, err)
+			}
 		}
 	}
-	if len(tokens) != 2 || len(run.Report().Steps) != 6 || strings.Contains(run.Report().Markdown(), "internal-token") {
+	if got := strings.Join(appVersions, "|"); got != strings.Join([]string{
+		"Xs ios V3.14.0.0 / Js V1.0.0.0 / Login V1", "Xs ios V3.8.0.0 / Js V1.0.0.0 / Login V1",
+		"Xs ios V3.14.0.0 / Js V1.0.0.0 / Login V1", "Xs ios V3.8.0.0 / Js V1.0.0.0 / Login V1",
+	}, "|") {
+		t.Fatalf("unexpected App User-Agent sequence: %s", got)
+	}
+	for _, version := range []string{"3.14.0", "V3.14.0.0", "3.256.0.0", "3.014.0.0", "3.14.0.0\r\nX-Test: value"} {
+		in := RunRequest{BotID: "bot-001", Method: "GET", Path: "/go/ps/example/check", Confirm: true, ClientVersion: version}
+		if _, err := run.Call(context.Background(), in); err == nil || !strings.Contains(err.Error(), "invalid client_version") {
+			t.Fatalf("expected version validation error, got %v", err)
+		}
+	}
+	if len(tokens) != 2 || len(run.Report().Steps) != 8 || strings.Contains(run.Report().Markdown(), "internal-token") {
 		t.Fatal("invalid execution report or shared device")
 	}
 	for _, in := range []RunRequest{
@@ -99,7 +117,7 @@ func TestDevRunIsolatesBotSessions(t *testing.T) {
 			t.Fatal("request should be refused")
 		}
 	}
-	if calls != 6 {
+	if calls != 8 {
 		t.Fatal("rejected request hit transport")
 	}
 }
