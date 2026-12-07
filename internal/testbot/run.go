@@ -2,6 +2,7 @@ package testbot
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -32,8 +33,9 @@ type mobileEnrollmentAdapter interface {
 type MobileEnrollmentInput struct{ Mobile, Password, Mode string }
 type MobileRun struct {
 	*Run
-	reserved []PreflightRange
-	mobiles  map[string]bool
+	reserved     []PreflightRange
+	loginMobiles map[string]struct{}
+	mobiles      map[string]bool
 }
 
 func NewMobileRun(adapter mobileEnrollmentAdapter, area string, reserved []PreflightRange, code string) (*MobileRun, error) {
@@ -50,9 +52,30 @@ func NewMobileRun(adapter mobileEnrollmentAdapter, area string, reserved []Prefl
 	run.fixtures = nil
 	return &MobileRun{Run: run, reserved: append([]PreflightRange(nil), reserved...), mobiles: make(map[string]bool)}, nil
 }
+
+// ConfigureLoginMobiles loads exact additional login accounts at startup, before serving requests.
+func (r *MobileRun) ConfigureLoginMobiles(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	var mobiles []string
+	if json.Unmarshal([]byte(raw), &mobiles) != nil || mobiles == nil {
+		return errors.New("TestBot login mobiles must be a JSON array of phone number strings")
+	}
+	allowed := make(map[string]struct{}, len(mobiles))
+	for _, mobile := range mobiles {
+		if !digits(mobile, 6, 15) || mobile[0] == '0' {
+			return errors.New("invalid number in TestBot login mobiles")
+		}
+		allowed[mobile] = struct{}{}
+	}
+	r.loginMobiles = allowed
+	return nil
+}
+
 func (r *MobileRun) EnrollMobile(ctx context.Context, in MobileEnrollmentInput) (RunBot, error) {
-	if !digits(in.Mobile, 6, 15) || in.Mobile[0] == '0' || !containsPreflightRange(r.reserved, in.Mobile) {
-		return RunBot{}, errors.New("mobile is not reserved for TestBot")
+	if !digits(in.Mobile, 6, 15) || in.Mobile[0] == '0' {
+		return RunBot{}, errors.New("invalid TestBot mobile number")
 	}
 	mode := in.Mode
 	if mode == "" {
@@ -60,6 +83,18 @@ func (r *MobileRun) EnrollMobile(ctx context.Context, in MobileEnrollmentInput) 
 	}
 	if mode != "auto" && mode != "register" && mode != "login" {
 		return RunBot{}, errors.New("invalid TestBot enrollment mode")
+	}
+	if !containsPreflightRange(r.reserved, in.Mobile) {
+		if mode == "register" {
+			return RunBot{}, errors.New("mobile is not reserved for TestBot registration")
+		}
+		if _, ok := r.loginMobiles[in.Mobile]; !ok {
+			return RunBot{}, errors.New("mobile is not authorized for TestBot login")
+		}
+		mode = "login" // Never look up or register a number outside the reserved range.
+	}
+	if mode == "login" && in.Password == "" {
+		return RunBot{}, errors.New("password is required")
 	}
 	if err := ctx.Err(); err != nil {
 		return RunBot{}, err
@@ -81,17 +116,17 @@ func (r *MobileRun) EnrollMobile(ctx context.Context, in MobileEnrollmentInput) 
 			r.mu.Unlock()
 		}
 	}()
-	status, err := adapter.Lookup(ctx, in.Mobile)
-	if err != nil || (status != "candidate" && status != "exists") {
-		return RunBot{}, errors.New("could not determine mobile account state")
+	register := false
+	if mode != "login" {
+		status, err := adapter.Lookup(ctx, in.Mobile)
+		if err != nil || (status != "candidate" && status != "exists") {
+			return RunBot{}, errors.New("could not determine mobile account state")
+		}
+		if mode == "register" && status != "candidate" {
+			return RunBot{}, errors.New("mobile is already registered")
+		}
+		register = status == "candidate"
 	}
-	if mode == "register" && status != "candidate" {
-		return RunBot{}, errors.New("mobile is already registered")
-	}
-	if mode == "login" && status != "exists" {
-		return RunBot{}, errors.New("mobile is not registered")
-	}
-	register := status == "candidate"
 	if !register && in.Password == "" {
 		return RunBot{}, errors.New("password is required")
 	}
@@ -104,6 +139,7 @@ func (r *MobileRun) EnrollMobile(ctx context.Context, in MobileEnrollmentInput) 
 	botID := fmt.Sprintf("bot-%03d", r.next)
 	r.mu.Unlock()
 	var identity Identity
+	var err error
 	started := time.Now().UTC()
 	stage := "password_login"
 	if register {

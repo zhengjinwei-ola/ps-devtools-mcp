@@ -43,17 +43,62 @@ func TestRunEnrollmentByMobileSupportsRegisterAndLoginModes(t *testing.T) {
 	}
 }
 
-func TestRunEnrollmentByMobileRejectsUnauthorizedWithoutUpstream(t *testing.T) {
+func TestRunEnrollmentOutsideRangeUsesPasswordOnly(t *testing.T) {
+	for _, mode := range []string{"login", "auto", ""} {
+		t.Run(mode, func(t *testing.T) {
+			stub := &mobileEnrollmentStub{}
+			run, err := NewMobileRun(stub, "99", []PreflightRange{{Prefix: "55501000", From: 1, To: 2}}, "582901")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := run.ConfigureLoginMobiles(`["5550100099"]`); err != nil {
+				t.Fatal(err)
+			}
+			bot, err := run.EnrollMobile(context.Background(), MobileEnrollmentInput{Mobile: "5550100099", Password: "synthetic-password", Mode: mode})
+			if err != nil || bot.UID != 2 {
+				t.Fatalf("password login failed: bot=%+v err=%v", bot, err)
+			}
+			if len(stub.lookups) != 0 || len(stub.codes) != 0 || len(stub.passwords) != 1 {
+				t.Fatal("outside-range login must use only password authentication")
+			}
+		})
+	}
+}
+
+func TestRunEnrollmentOutsideRangeRejectsRegistrationWithoutUpstream(t *testing.T) {
 	stub := &mobileEnrollmentStub{}
 	run, err := NewMobileRun(stub, "99", []PreflightRange{{Prefix: "55501000", From: 1, To: 2}}, "582901")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := run.EnrollMobile(context.Background(), MobileEnrollmentInput{Mobile: "5550100099", Password: "pw", Mode: "auto"}); err == nil {
-		t.Fatal("expected rejection")
+	for _, in := range []MobileEnrollmentInput{
+		{Mobile: "5550100099", Password: "pw", Mode: "register"},
+		{Mobile: "5550100099", Password: "pw", Mode: "login"},
+		{Mobile: "5550100099", Password: "pw", Mode: "auto"},
+		{Mobile: "5550100099", Mode: "auto"},
+		{Mobile: "5550100099", Mode: "login"},
+	} {
+		if _, err := run.EnrollMobile(context.Background(), in); err == nil {
+			t.Fatal("expected rejection")
+		}
 	}
 	if len(stub.codes) != 0 || len(stub.passwords) != 0 || len(stub.lookups) != 0 {
 		t.Fatal("unauthorized mobile reached upstream")
+	}
+	if err := run.ConfigureLoginMobiles(`["5550100099"]`); err != nil {
+		t.Fatal(err)
+	}
+	for _, in := range []MobileEnrollmentInput{
+		{Mobile: "5550100099", Password: "pw", Mode: "register"},
+		{Mobile: "5550100099", Mode: "auto"},
+		{Mobile: "5550100098", Password: "pw", Mode: "login"},
+	} {
+		if _, err := run.EnrollMobile(context.Background(), in); err == nil {
+			t.Fatal("expected rejection with a login-only allowlist")
+		}
+	}
+	if len(stub.codes)+len(stub.passwords)+len(stub.lookups) != 0 {
+		t.Fatal("rejected request reached upstream")
 	}
 }
 

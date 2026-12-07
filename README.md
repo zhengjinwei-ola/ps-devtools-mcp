@@ -30,7 +30,7 @@ TestBot 的手机号和密码仅从环境变量读取，业务 Token 只缓存�
 
 ### 多账号 TestBot（实验功能，默认关闭）
 
-- `create_testbot`：接收预留号段内的号码。新号依次请求验证码、调用 `/go/ps/account/mobileRegister` 注册、用本次登录态调用 `/account/setPassword`，再用 `/account/passwordLogin` 核对同一 UID。`mode=login` 直接走密码登录，`mode=auto` 根据只读账号状态选择路径。现有账号不走设密。注册已返回 UID 但后续失败时，报告保留 UID 和失败阶段，不开放 Bot 会话，也不自动重试。
+- `create_testbot`：`mode=login` 用手机号和密码走 004 的密码认证，区号仍使用服务端配置。号段外的已有测试账号须由运维在私有服务环境中通过 `PS_MCP_TESTBOT_LOGIN_MOBILES_JSON`（手机号字符串的 JSON 数组）逐个授权；未配置时不新增登录权限。`mode=auto`（默认）在号段内通过只读预检选择注册或登录，号段外获授权后只走密码登录，失败不发码、不回退注册。只有预留号段内的号码可注册。新号依次请求验证码、调用 `/go/ps/account/mobileRegister` 注册、用本次登录态调用 `/account/setPassword`，再用 `/account/passwordLogin` 核对同一 UID。现有账号不走设密。注册已返回 UID 但后续失败时，报告保留 UID 和失败阶段，不开放 Bot 会话，也不自动重试。
 - `call_testbot_request`：携带指定 Bot 的会话调用固定 004 测试域名下已配置的 App 路由，支持 GET/POST、嵌套 JSON（`json_body` 为 JSON 字符串）或表单。可选 `client_version`（如 `3.14.0.0`），仅为本次请求设置 App 版本，不传保留 `3.8.0.0`，不影响 Bot 登录。不用逐接口登记。所有未分类请求（包括 GET）均需 `confirm_side_effect=true`，不自动重试。
 - `get_testbot_run_report`：返回当前运行的 Bot 清单和已记录步骤（JSON + Markdown）。HTTP 响应不代表业务断言通过；报告不记录手机号、验证码、凭据或原始请求体。
 
@@ -46,7 +46,7 @@ TestBot 的手机号和密码仅从环境变量读取，业务 Token 只缓存�
 
 `preflight_testbot_candidates` 接收 `area`（区号字符串）和 `numbers`（1–16 个不重复号码字符串），只使用固定 004 域名的签名 App 请求调用 `POST /account/mobileExist`。返回 `candidates`，每项只有从 1 开始的 `index` 和 `status`：`candidate`、`exists`、`signup_disallowed` 或 `unknown`（查询失败或字段缺失）。整批校验通过后才发起查询。
 
-仅在启用 HTTP Token 鉴权后，通过服务端私有环境的 `PS_MCP_TESTBOT_PREFLIGHT_AREA` 和 `PS_MCP_TESTBOT_PREFLIGHT_RANGES_JSON` 同时作为聊天号码注册／登录的服务端授权范围；不再配置注册池。以下仅为格式示例，实际配置必须使用运维确认预留的 004 测试号段：
+仅在启用 HTTP Token 鉴权后，通过服务端私有环境的 `PS_MCP_TESTBOT_PREFLIGHT_AREA` 和 `PS_MCP_TESTBOT_PREFLIGHT_RANGES_JSON` 定义预检和注册范围。额外登录账号配置不会扩大预检或注册范围；仅授权专用测试账号，更新后需重启服务。不再配置注册池。以下仅为格式示例，实际配置必须使用运维确认预留的 004 测试号段：
 
 ```sh
 PS_MCP_TESTBOT_PREFLIGHT_AREA=99
