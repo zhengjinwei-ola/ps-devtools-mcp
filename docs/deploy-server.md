@@ -1,6 +1,36 @@
-# 004 测试机统一部署命令
+# 004 测试机：Flow 部署与 Supervisor 运维
 
-`deploy-server.sh` 是 PSL 旧服务在 004 测试机上的统一部署入口。服务白名单和少量历史兼容规则直接维护在脚本中，不需要为每个服务额外创建 YAML。
+## 当前代码部署入口：云效 Flow
+
+`start_test_deployment` 向现有 004 流水线发送一次通用 Webhook 请求。它不在 004 拉代码、编译或发布，不使用 Flow OpenAPI，也不会因合并自动触发。`deploy_test_service` 已退役，`cancel_test_deployment` 指引在 Flow 控制台取消。MCP 自身不在此部署白名单中。
+
+| MCP 服务名（兼容旧名） | 受限环境文件中的变量 | 启用前核对 |
+| --- | --- | --- |
+| `partystar`（`psl-be-partystar`） | `PS_MCP_FLOW_PARTYSTAR_WEBHOOK_URL` | `http` 曾按默认值受理，未证明 Webhook 覆盖。 |
+| `room`（`psl-be-room`） | `PS_MCP_FLOW_ROOM_WEBHOOK_URL` | 核对流水线实际选项，不从 Supervisor 进程名推导。 |
+| `oversea`（`oversea-server`） | `PS_MCP_FLOW_OVERSEA_WEBHOOK_URL` | `http` 只更新 PHP，CMD 依照流水线实际映射。 |
+| `banban_server` | `PS_MCP_FLOW_BANBAN_SERVER_WEBHOOK_URL` | 核对 `cli_room_message`、`cli_mysql_to_es`、`cli_mysql_to_nsq` 的实际选项及传参。 |
+| `partystar-item` | `PS_MCP_FLOW_PARTYSTAR_ITEM_WEBHOOK_URL` | 核对固定发布目标与默认分支；不接收进程选择。 |
+
+运维将 URL 放入权限为 `0600` 的实际服务环境文件。只允许官方 HTTPS 通用 Webhook 地址；URL 内含凭据，不能用作可展示的控制台链接，不进 Git 或日志。仅设置 URL 不启用触发；还需在 `PS_MCP_FLOW_VERIFIED_TARGETS_JSON` 声明已核实的精确选择组合（缺配置时默认停用）。以下仅为格式示例，假地址不得用于触发，示例选择不代表已核实：
+
+```sh
+PS_MCP_FLOW_PARTYSTAR_WEBHOOK_URL='https://flow-openapi.aliyun.com/pipeline/webhook/FAKE_PARTYSTAR'
+PS_MCP_FLOW_PARTYSTAR_ITEM_WEBHOOK_URL='https://flow-openapi.aliyun.com/pipeline/webhook/FAKE_ITEM'
+PS_MCP_FLOW_VERIFIED_TARGETS_JSON='{"partystar":[{"processes":["http"]},{"processes":["rpc"],"variable":"DEPLOY_SERVER"}],"partystar-item":[{"processes":[]}]}'
+```
+
+- 不带 `variable` 时发送 `{}`。只有确认选中的进程（或固定目标）、代码源、默认分支和环境与实际部署完全一致时才声明；每服务最多一个默认组合。
+- 需要传部署参数时，`variable` 只允许 `DEPLOY_SERVER`。单选发送字符串，多选发送配置顺序的紧凑 JSON 数组字符串。先在不发布、不重启的诊断步骤用非默认值确认 Webhook 覆盖生效且目标正确，再加配置；把默认值发送成功不算验证。未经验证的组合不启用。
+- `list_test_deploy_services` 只列可触发服务；`list_test_deploy_processes` 列已核实的选项合集（固定目标返回 `[]`），不意味着可任意组合。用 `plan_test_deployment` 校验本次组合，不发请求。固定目标调用示例：`{"service":"partystar-item"}`；其他服务须显式选择。旧 `skip_tests` 忽略，`keep_backups` 只接受省略、`0` 或旧默认 `3`。
+- `triggered` 仅表示 HTTP 2xx 且 Flow 返回 `successful:true`；`rejected` 表示 Flow 明确拒绝；`unknown` 表示结果无法确认。后两种状态也可返回本地记录 ID，不代表工具调用已成功触发。不会自动重发或跟随重定向；结果未知时先到目标流水线查运行记录。
+- `deployment_id` 仅指本地触发记录，不是 Flow 运行 ID。状态、日志和最近记录继续支持旧历史以及新触发记录；`completed_at` 指触发请求结束，不是部署完成。不从最新运行推断本次结果，不再由 MCP 运行旧发布 Slack 通知或部署后探针。验收需人工关联同次 Flow 运行、部署日志、实际 revision 与目标进程运行状态。
+
+切换前先确认 MCP 新二进制的独立发布路径、网络出站和流水线绑定；获批后更新私有配置并重启 MCP，核对 `tools/list` 和只读计划，再单独获准触发。若要撤回，移除相应服务 URL（或清空所有 URL）并按批准重启 MCP；不恢复本机发布路径。历史可继续保留。
+
+## 历史脚本（MCP 仅保留 Supervisor 查询与独立重启）
+
+下文记录迁移前 `deploy-server.sh` 的行为，供追溯；其中发布命令、安装与接入说明不再是当前发布操作指引，不作为 Flow 故障兜底。`get_test_process_status` 和 `restart_test_process` 继续使用固定脚本的 `status` 和 `restart`，不构建或更新代码。
 
 ## 安装位置
 

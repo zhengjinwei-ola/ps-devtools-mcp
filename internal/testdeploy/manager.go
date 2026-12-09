@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,6 +32,7 @@ var (
 type StartDeploymentOutput struct {
 	DeploymentID string           `json:"deployment_id"`
 	Status       DeploymentStatus `json:"status"`
+	Message      string           `json:"message,omitempty"`
 }
 
 type DeploymentIDInput struct {
@@ -123,6 +125,9 @@ func NewManagerWithHistory(service *Service, path string, logger *log.Logger) *M
 }
 
 func (m *Manager) Start(_ context.Context, input DeploymentInput) (StartDeploymentOutput, error) {
+	if m.service == nil {
+		return StartDeploymentOutput{}, errors.New("local deployment runner is disabled")
+	}
 	if err := validateDeployment(input); err != nil {
 		return StartDeploymentOutput{}, err
 	}
@@ -425,7 +430,7 @@ func truncateText(value string, limit int) string {
 
 func isTerminal(status DeploymentStatus) bool {
 	switch status {
-	case DeploymentSucceeded, DeploymentCompileFailed, DeploymentFailed, DeploymentCanceled, DeploymentDeployedUnhealthy:
+	case DeploymentSucceeded, DeploymentCompileFailed, DeploymentFailed, DeploymentCanceled, DeploymentDeployedUnhealthy, FlowTriggered, FlowRejected, FlowUnknown:
 		return true
 	default:
 		return false
@@ -433,7 +438,7 @@ func isTerminal(status DeploymentStatus) bool {
 }
 
 func cloneTask(task DeploymentTask, includeLogs bool) DeploymentTask {
-	task.Processes = append([]string(nil), task.Processes...)
+	task.Processes = slices.Clone(task.Processes)
 	task.Results = append([]ProcessDeploymentResult(nil), task.Results...)
 	slack := make(map[string]NotificationDelivery, len(task.Slack))
 	for status, delivery := range task.Slack {

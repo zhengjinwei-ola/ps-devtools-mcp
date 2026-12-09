@@ -18,7 +18,6 @@ import (
 	"github.com/olaola-chat/ps-devtools-mcp/internal/mcpserver"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/processlogs"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/redisinspect"
-	"github.com/olaola-chat/ps-devtools-mcp/internal/slacknotify"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/testapi"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/testbot"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/testdb"
@@ -33,7 +32,6 @@ const (
 	defaultTimeout   = 12 * time.Second
 	defaultMaxBodyMB = 2
 	shutdownTimeout  = 10 * time.Second
-	deploymentWindow = 15 * time.Minute
 )
 
 // buildRevision 由部署脚本通过 -ldflags "-X main.buildRevision=<sha>" 注入；
@@ -101,43 +99,23 @@ func main() {
 		logger.Printf("test_redis=direct address=%q database=%d", config.TestRedisAddress, config.TestRedisDatabase)
 	}
 	redisService := testredis.NewService(redisClient, logger)
-	var notifier testdeploy.DeploymentNotifier
-	var smokeChecker *testdeploy.SmokeChecker
-	if config.SlackDeployWebhookURL != "" {
-		webhookClient := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-		webhook, err := slacknotify.NewWebhook(config.SlackDeployWebhookURL, webhookClient)
-		if err != nil {
-			logger.Fatal(err)
-		}
-		notifier = webhook
-	}
-	if config.DeploySmokeConfig != "" {
-		smoke, err := testdeploy.LoadSmokeConfig(config.DeploySmokeConfig)
-		if err != nil {
-			logger.Fatal(err)
-		}
-		smokeChecker = smoke
-	}
-	deployService := testdeploy.NewServiceWithOptions(nil, notifier, smokeChecker, logger)
-	deployManager := testdeploy.NewManager(deployService)
+	processService := testdeploy.NewService(logger)
+	// Keep the legacy history reader without wiring a local deployment runner.
+	deployManager := testdeploy.NewManager(nil)
 	if config.DeployHistoryPath != "" {
-		deployManager = testdeploy.NewManagerWithHistory(deployService, config.DeployHistoryPath, logger)
+		deployManager = testdeploy.NewManagerWithHistory(nil, config.DeployHistoryPath, logger)
 	}
-	defer func() {
-		// 自部署时脚本正在等 supervisorctl restart 完成，取消或等待部署
-		// goroutine 都会死锁或把脚本杀死在 stop/start 之间；部署脚本在独立
-		// 进程组中继续执行，日志提示其 ID 便于事后排查。
-		for _, id := range deployManager.ShutdownDetached() {
-			logger.Printf("deployment_manager_shutdown action=detached deployment=%s", id)
-		}
-	}()
+	flowService, err := testdeploy.NewFlowService(os.Getenv, nil, deployManager)
+	if err != nil {
+		logger.Fatal(err)
+	}
 	services := mcpserver.Services{
 		DB: service, Redis: redisService,
 		UserSnapshot:   usersnapshot.NewService(dbClient, logger),
 		RedisInspector: redisinspect.NewService(redisService, logger),
 		TestLogs:       testlogs.Unavailable{},
 		TestBot:        testbot.Unavailable{},
-		TestDeploy:     deployService, TestDeployJobs: deployManager,
+		TestDeploy:     processService, TestDeployJobs: deployManager, TestFlow: flowService,
 		MCPInfo:     mcpinfo.NewService(mcpserver.Version, resolveRevision(), config.Transport, config.ListenAddress),
 		ProcessLogs: processlogs.Unavailable{},
 	}
@@ -231,9 +209,8 @@ func runHTTP(config appconfig.Config, server *mcp.Server, logger *log.Logger) er
 		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       20 * time.Second,
-		// Deployment is an authenticated, bounded operation but compiling a legacy
-		// Go service can take several minutes on 004.
-		WriteTimeout: deploymentWindow,
+		// Keep the existing budget for independent Supervisor operations.
+		WriteTimeout: 15 * time.Minute,
 		IdleTimeout:  60 * time.Second,
 	}
 
