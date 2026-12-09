@@ -167,19 +167,16 @@ func TestParseTestBotRequiresCompleteConfiguration(t *testing.T) {
 	}
 }
 
-func TestParseSlackDeployWebhook(t *testing.T) {
-	config, err := Parse(nil, func(key string) string {
-		if key == "PS_MCP_SLACK_DEPLOY_WEBHOOK_URL" {
-			return "https://hooks.slack.com/services/T/B/S"
-		}
-		return ""
-	})
+func TestParseIgnoresRetiredLocalDeploymentConfig(t *testing.T) {
+	values := map[string]string{
+		"PS_MCP_SLACK_DEPLOY_WEBHOOK_URL": "not-a-webhook",
+		"PS_MCP_DEPLOY_SMOKE_CONFIG":      "obsolete-relative-path",
+	}
+	_, err := Parse(nil, func(key string) string { return values[key] })
 	if err != nil {
 		t.Fatal(err)
 	}
-	if config.SlackDeployWebhookURL != "https://hooks.slack.com/services/T/B/S" {
-		t.Fatalf("webhook URL = %q", config.SlackDeployWebhookURL)
-	}
+
 }
 
 func TestParseRejectsNonIntegerEnvironment(t *testing.T) {

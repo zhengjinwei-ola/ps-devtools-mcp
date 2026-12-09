@@ -36,9 +36,9 @@ type ProcessesOutput struct {
 }
 type DeploymentInput struct {
 	Service     string   `json:"service" jsonschema:"Allowlisted test service name."`
-	Processes   []string `json:"processes" jsonschema:"One or more allowlisted process selectors."`
-	SkipTests   bool     `json:"skip_tests,omitempty" jsonschema:"Deprecated compatibility field; PSL 004 deployments do not run repository tests."`
-	KeepBackups int      `json:"keep_backups,omitempty" jsonschema:"Successful backups to retain; zero uses the server default of 3."`
+	Processes   []string `json:"processes,omitempty" jsonschema:"Exact verified Flow selection. Omit or use an empty list only for a fixed target."`
+	SkipTests   bool     `json:"skip_tests,omitempty" jsonschema:"Deprecated compatibility field; ignored by Flow."`
+	KeepBackups int      `json:"keep_backups,omitempty" jsonschema:"Deprecated compatibility field; only omitted, 0, or the former default 3 is accepted. Flow controls backups."`
 }
 type CommandOutput struct {
 	Output string `json:"output"`

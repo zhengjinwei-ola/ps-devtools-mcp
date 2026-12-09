@@ -16,31 +16,29 @@ const (
 )
 
 type Config struct {
-	Transport             string
-	ListenAddress         string
-	AuthToken             string
-	AuthTokens            map[string]string
-	MaxConcurrent         int
-	TestDBHost            string
-	TestDBPort            int
-	TestDBUser            string
-	TestDBPassword        string
-	XianshiDatabase       string
-	ConfigDatabase        string
-	TestRedisAddress      string
-	TestRedisPassword     string
-	TestRedisDatabase     int
-	LogMCPCommand         string
-	LogMCPArgs            []string
-	ReadOnlyAPIConfig     string
-	TestBotConfig         string
-	TestBotArea           string
-	TestBotMobile         string
-	TestBotPassword       string
-	SlackDeployWebhookURL string
-	DeployHistoryPath     string
-	DeploySmokeConfig     string
-	ProcessLogsConfig     string
+	Transport         string
+	ListenAddress     string
+	AuthToken         string
+	AuthTokens        map[string]string
+	MaxConcurrent     int
+	TestDBHost        string
+	TestDBPort        int
+	TestDBUser        string
+	TestDBPassword    string
+	XianshiDatabase   string
+	ConfigDatabase    string
+	TestRedisAddress  string
+	TestRedisPassword string
+	TestRedisDatabase int
+	LogMCPCommand     string
+	LogMCPArgs        []string
+	ReadOnlyAPIConfig string
+	TestBotConfig     string
+	TestBotArea       string
+	TestBotMobile     string
+	TestBotPassword   string
+	DeployHistoryPath string
+	ProcessLogsConfig string
 }
 
 func Parse(args []string, getenv func(string) string) (Config, error) {
@@ -57,29 +55,27 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	config := Config{
-		Transport:             envOrDefault(getenv, "PS_MCP_TRANSPORT", TransportStdio),
-		ListenAddress:         envOrDefault(getenv, "PS_MCP_LISTEN_ADDR", "127.0.0.1:8080"),
-		AuthToken:             strings.TrimSpace(getenv("PS_MCP_AUTH_TOKEN")),
-		MaxConcurrent:         maxConcurrent,
-		TestDBHost:            strings.TrimSpace(getenv("PS_TEST_DB_HOST")),
-		TestDBPort:            testDBPort,
-		TestDBUser:            strings.TrimSpace(getenv("PS_TEST_DB_USER")),
-		TestDBPassword:        getenv("PS_TEST_DB_PASSWORD"),
-		XianshiDatabase:       envOrDefault(getenv, "PS_TEST_DB_XIANSHI_DATABASE", "xianshi"),
-		ConfigDatabase:        envOrDefault(getenv, "PS_TEST_DB_CONFIG_DATABASE", "config"),
-		TestRedisAddress:      strings.TrimSpace(getenv("PS_TEST_REDIS_ADDRESS")),
-		TestRedisPassword:     getenv("PS_TEST_REDIS_PASSWORD"),
-		TestRedisDatabase:     testRedisDatabase,
-		LogMCPCommand:         strings.TrimSpace(getenv("PS_LOG_MCP_COMMAND")),
-		ReadOnlyAPIConfig:     strings.TrimSpace(getenv("PS_MCP_READONLY_API_CONFIG")),
-		TestBotConfig:         strings.TrimSpace(getenv("PS_MCP_TESTBOT_CONFIG")),
-		TestBotArea:           strings.TrimSpace(getenv("PS_TESTBOT_AREA")),
-		TestBotMobile:         strings.TrimSpace(getenv("PS_TESTBOT_MOBILE")),
-		TestBotPassword:       getenv("PS_TESTBOT_PASSWORD"),
-		SlackDeployWebhookURL: strings.TrimSpace(getenv("PS_MCP_SLACK_DEPLOY_WEBHOOK_URL")),
-		DeployHistoryPath:     strings.TrimSpace(getenv("PS_MCP_DEPLOY_HISTORY_PATH")),
-		DeploySmokeConfig:     strings.TrimSpace(getenv("PS_MCP_DEPLOY_SMOKE_CONFIG")),
-		ProcessLogsConfig:     strings.TrimSpace(getenv("PS_MCP_PROCESS_LOGS_CONFIG")),
+		Transport:         envOrDefault(getenv, "PS_MCP_TRANSPORT", TransportStdio),
+		ListenAddress:     envOrDefault(getenv, "PS_MCP_LISTEN_ADDR", "127.0.0.1:8080"),
+		AuthToken:         strings.TrimSpace(getenv("PS_MCP_AUTH_TOKEN")),
+		MaxConcurrent:     maxConcurrent,
+		TestDBHost:        strings.TrimSpace(getenv("PS_TEST_DB_HOST")),
+		TestDBPort:        testDBPort,
+		TestDBUser:        strings.TrimSpace(getenv("PS_TEST_DB_USER")),
+		TestDBPassword:    getenv("PS_TEST_DB_PASSWORD"),
+		XianshiDatabase:   envOrDefault(getenv, "PS_TEST_DB_XIANSHI_DATABASE", "xianshi"),
+		ConfigDatabase:    envOrDefault(getenv, "PS_TEST_DB_CONFIG_DATABASE", "config"),
+		TestRedisAddress:  strings.TrimSpace(getenv("PS_TEST_REDIS_ADDRESS")),
+		TestRedisPassword: getenv("PS_TEST_REDIS_PASSWORD"),
+		TestRedisDatabase: testRedisDatabase,
+		LogMCPCommand:     strings.TrimSpace(getenv("PS_LOG_MCP_COMMAND")),
+		ReadOnlyAPIConfig: strings.TrimSpace(getenv("PS_MCP_READONLY_API_CONFIG")),
+		TestBotConfig:     strings.TrimSpace(getenv("PS_MCP_TESTBOT_CONFIG")),
+		TestBotArea:       strings.TrimSpace(getenv("PS_TESTBOT_AREA")),
+		TestBotMobile:     strings.TrimSpace(getenv("PS_TESTBOT_MOBILE")),
+		TestBotPassword:   getenv("PS_TESTBOT_PASSWORD"),
+		DeployHistoryPath: strings.TrimSpace(getenv("PS_MCP_DEPLOY_HISTORY_PATH")),
+		ProcessLogsConfig: strings.TrimSpace(getenv("PS_MCP_PROCESS_LOGS_CONFIG")),
 	}
 	if raw := strings.TrimSpace(getenv("PS_MCP_AUTH_TOKENS_JSON")); raw != "" {
 		if err := json.Unmarshal([]byte(raw), &config.AuthTokens); err != nil {
@@ -163,9 +159,7 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 	if config.DeployHistoryPath != "" && !strings.HasPrefix(config.DeployHistoryPath, "/") {
 		return Config{}, fmt.Errorf("PS_MCP_DEPLOY_HISTORY_PATH must be an absolute path")
 	}
-	if config.DeploySmokeConfig != "" && !strings.HasPrefix(config.DeploySmokeConfig, "/") {
-		return Config{}, fmt.Errorf("PS_MCP_DEPLOY_SMOKE_CONFIG must be an absolute path")
-	}
+
 	if config.ProcessLogsConfig != "" && !strings.HasPrefix(config.ProcessLogsConfig, "/") {
 		return Config{}, fmt.Errorf("PS_MCP_PROCESS_LOGS_CONFIG must be an absolute path")
 	}

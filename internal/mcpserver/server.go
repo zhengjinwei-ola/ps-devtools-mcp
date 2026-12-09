@@ -2,6 +2,8 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/mcpinfo"
@@ -56,20 +58,14 @@ type testLogService interface {
 }
 
 type testDeployService interface {
-	ListServices(context.Context, testdeploy.ListServicesInput) (testdeploy.ListServicesOutput, error)
-	ListProcesses(context.Context, testdeploy.ProcessesInput) (testdeploy.ProcessesOutput, error)
-	Plan(context.Context, testdeploy.DeploymentInput) (testdeploy.CommandOutput, error)
-	Deploy(context.Context, testdeploy.DeploymentInput) (testdeploy.CommandOutput, error)
 	Status(context.Context, testdeploy.ProcessActionInput) (testdeploy.ProcessStatusOutput, error)
 	Restart(context.Context, testdeploy.ProcessActionInput) (testdeploy.RestartProcessesOutput, error)
 }
 
 type testDeploymentJobService interface {
-	Start(context.Context, testdeploy.DeploymentInput) (testdeploy.StartDeploymentOutput, error)
 	Get(context.Context, testdeploy.DeploymentIDInput) (testdeploy.DeploymentStatusOutput, error)
 	Logs(context.Context, testdeploy.DeploymentIDInput) (testdeploy.DeploymentLogsOutput, error)
 	Recent(context.Context, testdeploy.RecentDeploymentsInput) (testdeploy.RecentDeploymentsOutput, error)
-	Cancel(context.Context, testdeploy.DeploymentIDInput) (testdeploy.CancelDeploymentOutput, error)
 }
 
 type mcpInfoService interface {
@@ -96,6 +92,7 @@ type Services struct {
 	TestLogs         testLogService
 	TestDeploy       testDeployService
 	TestDeployJobs   testDeploymentJobService
+	TestFlow         *testdeploy.FlowService
 	MCPInfo          mcpInfoService
 	ProcessLogs      processLogService
 }
@@ -128,35 +125,32 @@ func New(services Services) *mcp.Server {
 		output, err := services.DB.ExecDDL(ctx, input)
 		return nil, output, err
 	})
+	addFlowTool(server, &mcp.Tool{
+		Name: "start_test_deployment", Description: "Trigger a configured PSL 004 Flow pipeline once. Triggered means accepted, not deployed. The deployment ID identifies only the local trigger record. Check the target pipeline in Flow before retrying an unknown result.",
+		OutputSchema: json.RawMessage(`{"type":"object","required":["deployment_id","status"],"properties":{"deployment_id":{"type":"string"},"status":{"type":"string","enum":["triggered","rejected","unknown"]},"message":{"type":"string"}}}`),
+	}, services.TestFlow.Start)
 	mcp.AddTool(server, &mcp.Tool{
-		Name: "start_test_deployment", Description: "Start an asynchronous allowlisted deployment on PSL 004 and return a deployment ID immediately.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, input testdeploy.DeploymentInput) (*mcp.CallToolResult, testdeploy.StartDeploymentOutput, error) {
-		output, err := services.TestDeployJobs.Start(ctx, input)
-		return nil, output, err
-	})
-	mcp.AddTool(server, &mcp.Tool{
-		Name: "get_test_deployment_status", Description: "Get structured stage, revision, process PID, restart attempts, duration, error, and Slack delivery status for an asynchronous deployment.",
+		Name: "get_test_deployment_status", Description: "Read a local Flow trigger record or legacy deployment history. Flow run status is available only in the target pipeline's run history.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input testdeploy.DeploymentIDInput) (*mcp.CallToolResult, testdeploy.DeploymentStatusOutput, error) {
 		output, err := services.TestDeployJobs.Get(ctx, input)
 		return nil, output, err
 	})
 	mcp.AddTool(server, &mcp.Tool{
-		Name: "get_test_deployment_logs", Description: "Get bounded stage summaries and key errors for an asynchronous deployment without verbose build output.",
+		Name: "get_test_deployment_logs", Description: "Read local Flow trigger summaries or legacy deployment logs. For Flow build and deployment logs, open the target pipeline's run history.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input testdeploy.DeploymentIDInput) (*mcp.CallToolResult, testdeploy.DeploymentLogsOutput, error) {
 		output, err := services.TestDeployJobs.Logs(ctx, input)
 		return nil, output, err
 	})
 	mcp.AddTool(server, &mcp.Tool{
-		Name: "get_recent_deployments", Description: "List recent in-memory PSL 004 deployment summaries, newest first.",
+		Name: "get_recent_deployments", Description: "List recent local Flow trigger summaries and legacy PSL 004 deployment history, newest first.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input testdeploy.RecentDeploymentsInput) (*mcp.CallToolResult, testdeploy.RecentDeploymentsOutput, error) {
 		output, err := services.TestDeployJobs.Recent(ctx, input)
 		return nil, output, err
 	})
 	mcp.AddTool(server, &mcp.Tool{
-		Name: "cancel_test_deployment", Description: "Cancel one running asynchronous PSL 004 deployment and terminate its deployment process group.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, input testdeploy.DeploymentIDInput) (*mcp.CallToolResult, testdeploy.CancelDeploymentOutput, error) {
-		output, err := services.TestDeployJobs.Cancel(ctx, input)
-		return nil, output, err
+		Name: "cancel_test_deployment", Description: "Retired: cancel a run from the target pipeline in Flow instead.",
+	}, func(context.Context, *mcp.CallToolRequest, testdeploy.DeploymentIDInput) (*mcp.CallToolResult, testdeploy.CancelDeploymentOutput, error) {
+		return nil, testdeploy.CancelDeploymentOutput{}, errors.New("MCP deployment cancellation is retired; check and cancel the corresponding run in Flow")
 	})
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "get_test_process_status", Description: "Get structured Supervisor state and PID for allowlisted PSL 004 processes.",
@@ -171,28 +165,26 @@ func New(services Services) *mcp.Server {
 		return nil, output, err
 	})
 	mcp.AddTool(server, &mcp.Tool{
-		Name: "list_test_deploy_services", Description: "List services allowlisted for deployment on the PSL 004 test host.",
+		Name: "list_test_deploy_services", Description: "List PSL 004 services with a configured triggerable Flow target.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input testdeploy.ListServicesInput) (*mcp.CallToolResult, testdeploy.ListServicesOutput, error) {
-		output, err := services.TestDeploy.ListServices(ctx, input)
+		output, err := services.TestFlow.ListServices(ctx, input)
 		return nil, output, err
 	})
 	mcp.AddTool(server, &mcp.Tool{
-		Name: "list_test_deploy_processes", Description: "List Supervisor processes available for an allowlisted service on the PSL 004 test host.",
+		Name: "list_test_deploy_processes", Description: "List selectable Flow process options (not Supervisor names). An empty list denotes a configured fixed target. Only verified combinations can be triggered.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input testdeploy.ProcessesInput) (*mcp.CallToolResult, testdeploy.ProcessesOutput, error) {
-		output, err := services.TestDeploy.ListProcesses(ctx, input)
+		output, err := services.TestFlow.ListProcesses(ctx, input)
 		return nil, output, err
 	})
+	addFlowTool(server, &mcp.Tool{
+		Name: "plan_test_deployment", Description: "Validate an allowlisted Flow selection without sending a request or deploying.",
+		Annotations:  &mcp.ToolAnnotations{ReadOnlyHint: true},
+		OutputSchema: json.RawMessage(`{"type":"object","required":["output"],"properties":{"output":{"type":"string"}}}`),
+	}, services.TestFlow.Plan)
 	mcp.AddTool(server, &mcp.Tool{
-		Name: "plan_test_deployment", Description: "Preview a constrained deployment of selected processes on the PSL 004 test host without changing files or processes.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, input testdeploy.DeploymentInput) (*mcp.CallToolResult, testdeploy.CommandOutput, error) {
-		output, err := services.TestDeploy.Plan(ctx, input)
-		return nil, output, err
-	})
-	mcp.AddTool(server, &mcp.Tool{
-		Name: "deploy_test_service", Description: "Build and deploy selected processes of an allowlisted service on the PSL 004 test host. This is a test-environment write operation.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, input testdeploy.DeploymentInput) (*mcp.CallToolResult, testdeploy.CommandOutput, error) {
-		output, err := services.TestDeploy.Deploy(ctx, input)
-		return nil, output, err
+		Name: "deploy_test_service", Description: "Retired local deployment tool. Use start_test_deployment to trigger Flow.",
+	}, func(context.Context, *mcp.CallToolRequest, testdeploy.DeploymentInput) (*mcp.CallToolResult, testdeploy.CommandOutput, error) {
+		return nil, testdeploy.CommandOutput{}, errors.New("local code deployment is retired; use start_test_deployment to trigger Flow")
 	})
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "query_test_redis",
