@@ -15,13 +15,9 @@ const fakeFlowURL = "https://flow-openapi.aliyun.com/pipeline/webhook/fake-secre
 
 func TestFlowRejectsUnsafeConfigWithoutEcho(t *testing.T) {
 	for name, env := range map[string]map[string]string{
-		"http":                               {"PS_MCP_FLOW_PARTYSTAR_WEBHOOK_URL": "http://flow-openapi.aliyun.com/pipeline/webhook/fake-secret"},
-		"incorrect host":                     {"PS_MCP_FLOW_PARTYSTAR_WEBHOOK_URL": "https://example.invalid/pipeline/webhook/fake-secret"},
-		"query":                              {"PS_MCP_FLOW_PARTYSTAR_WEBHOOK_URL": fakeFlowURL + "?branch=dev"},
-		"arbitrary variable":                 {FlowVerifiedTargetsEnv: `{"partystar":[{"processes":["http"],"variable":"fake-secret"}]}`},
-		"alternate deployment variable":      {FlowVerifiedTargetsEnv: `{"partystar":[{"processes":["http"],"variable":"DEPLOY_SERVER_OVERRIDE"}]}`},
-		"conflicting defaults":               {FlowVerifiedTargetsEnv: `{"partystar":[{"processes":["http"]},{"processes":["rpc"]}]}`},
-		"fixed requires explicit empty list": {FlowVerifiedTargetsEnv: `{"partystar-item":[{}]}`},
+		"http":           {"PS_MCP_FLOW_PARTYSTAR_WEBHOOK_URL": "http://flow-openapi.aliyun.com/pipeline/webhook/fake-secret"},
+		"incorrect host": {"PS_MCP_FLOW_PARTYSTAR_WEBHOOK_URL": "https://example.invalid/pipeline/webhook/fake-secret"},
+		"query":          {"PS_MCP_FLOW_PARTYSTAR_WEBHOOK_URL": fakeFlowURL + "?branch=dev"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := NewFlowService(func(key string) string { return env[key] }, nil, nil)
@@ -36,16 +32,35 @@ type flowTransport func(*http.Request) (*http.Response, error)
 
 func (f flowTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func TestFlowRoutesVerifiedSelections(t *testing.T) {
+func TestFlowDynamicRoomPlanWithoutSelectionConfig(t *testing.T) {
+	svc, err := NewFlowService(func(k string) string {
+		if k == "PS_MCP_FLOW_ROOM_WEBHOOK_URL" {
+			return fakeFlowURL
+		}
+		return ""
+	}, flowTransport(func(*http.Request) (*http.Response, error) {
+		t.Fatal("plan must not send a request")
+		return nil, nil
+	}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := svc.Plan(t.Context(), DeploymentInput{Service: "room", Processes: []string{"http", "rpc"}})
+	if err != nil || !strings.Contains(out.Output, "DEPLOY_SERVER") {
+		t.Fatalf("plan = %+v / %v", out, err)
+	}
+}
+
+func TestFlowRoutesDynamicSelections(t *testing.T) {
 	for _, tc := range []struct {
-		service, key, selection, body string
-		processes                     []string
+		service, key, body string
+		processes          []string
 	}{
-		{"psl-be-partystar", "PARTYSTAR", `{"processes":["http"]}`, `{}`, []string{"http"}},
-		{"psl-be-room", "ROOM", `{"processes":["http","rpc"],"variable":"DEPLOY_SERVER"}`, `{"DEPLOY_SERVER":"[\"http\",\"rpc\"]"}`, []string{"rpc", "http"}},
-		{"oversea-server", "OVERSEA", `{"processes":["http"]}`, `{}`, []string{"http"}},
-		{"banban_server", "BANBAN_SERVER", `{"processes":["cli_room_message"],"variable":"DEPLOY_SERVER"}`, `{"DEPLOY_SERVER":"cli_room_message"}`, []string{"cli_room_message"}},
-		{"partystar-item", "PARTYSTAR_ITEM", `{"processes":[]}`, `{}`, nil},
+		{"psl-be-partystar", "PARTYSTAR", `{"DEPLOY_SERVER":"http"}`, []string{"http"}},
+		{"psl-be-room", "ROOM", `{"DEPLOY_SERVER":"[\"rpc\",\"http\"]"}`, []string{"rpc", "http"}},
+		{"oversea-server", "OVERSEA", `{"DEPLOY_SERVER":"http"}`, []string{"http"}},
+		{"banban_server", "BANBAN_SERVER", `{"DEPLOY_SERVER":"cli_new_worker"}`, []string{"cli_new_worker"}},
+		{"partystar-item", "PARTYSTAR_ITEM", `{}`, nil},
 	} {
 		t.Run(tc.service, func(t *testing.T) {
 			calls := 0
@@ -56,8 +71,6 @@ func TestFlowRoutesVerifiedSelections(t *testing.T) {
 				switch k {
 				case "PS_MCP_FLOW_" + tc.key + "_WEBHOOK_URL":
 					return endpoint
-				case "PS_MCP_FLOW_VERIFIED_TARGETS_JSON":
-					return fmt.Sprintf(`{%q:[%s]}`, tc.service, tc.selection)
 				}
 				return ""
 			}, flowTransport(func(r *http.Request) (*http.Response, error) {
@@ -110,8 +123,6 @@ func TestFlowNeverRetriesOrExposesUpstream(t *testing.T) {
 				switch k {
 				case "PS_MCP_FLOW_PARTYSTAR_WEBHOOK_URL":
 					return fakeFlowURL
-				case "PS_MCP_FLOW_VERIFIED_TARGETS_JSON":
-					return `{"partystar":[{"processes":["http"]}]}`
 				}
 				return ""
 			}, flowTransport(func(r *http.Request) (*http.Response, error) {

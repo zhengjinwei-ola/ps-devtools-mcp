@@ -12,7 +12,7 @@ import (
 
 const flowInputSchema = `{"type":"object","additionalProperties":false,"required":["service"],"properties":{
  "service":{"type":"string","description":"Allowlisted Flow service name or supported legacy alias."},
- "processes":{"type":"array","items":{"type":"string"},"description":"Exact verified Flow selection; omit or pass [] only for a fixed target."},
+ "processes":{"type":"array","items":{"type":"string"},"description":"Flow process selectors forwarded as DEPLOY_SERVER; omit or pass [] only for a fixed target."},
  "skip_tests":{"type":"boolean","description":"Deprecated compatibility field; ignored by Flow."},
  "keep_backups":{"type":"integer","description":"Deprecated compatibility field; only omitted, 0, or the former default 3 is accepted."}
 }}`

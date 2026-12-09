@@ -35,13 +35,13 @@ func TestFlowDeploymentThroughAuthenticatedMCP(t *testing.T) {
 	flow, err := testdeploy.NewFlowService(func(key string) string {
 		return map[string]string{
 			"PS_MCP_FLOW_PARTYSTAR_ITEM_WEBHOOK_URL": endpoint,
-			"PS_MCP_FLOW_PARTYSTAR_WEBHOOK_URL":      endpoint + "-unverified",
-			testdeploy.FlowVerifiedTargetsEnv:        `{"partystar-item":[{"processes":[]}]}`,
+			"PS_MCP_FLOW_ROOM_WEBHOOK_URL":           endpoint + "-room",
+			"PS_MCP_FLOW_VERIFIED_TARGETS_JSON":      `invalid legacy configuration (ignored)`,
 		}[key]
 	}, preflightRoundTrip(func(r *http.Request) (*http.Response, error) {
 		webhookCalls.Add(1)
 		body, err := io.ReadAll(r.Body)
-		if err != nil || string(body) != "{}" || r.URL.String() != endpoint {
+		if err != nil || !((r.URL.String() == endpoint && string(body) == "{}") || (r.URL.String() == endpoint+"-room" && string(body) == `{"DEPLOY_SERVER":"[\"http\",\"rpc\"]"}`)) {
 			t.Errorf("unexpected Flow request")
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"successful":true,"message":"` + secret + `"}`))}, nil
@@ -88,14 +88,16 @@ func TestFlowDeploymentThroughAuthenticatedMCP(t *testing.T) {
 		`{"service":"partystar-item","branch":"dev"}`,
 		`{"service":"partystar-item","processes":["http"]}`,
 		`{"service":"partystar-item","keep_backups":5}`,
-		`{"service":"room","processes":["http"]}`,
+		`{"service":"room"}`,
+		`{"service":"room","processes":["http","http"]}`,
+		`{"service":"room","processes":["http;rpc"]}`,
 		`{"service":"psl-be-partystar","processes":["http"]}`,
 		`{"service":"ps-devtools-mcp","processes":["all"]}`,
 		`{"service":{"` + secret + `":true}}`,
 	} {
 		call("start_test_deployment", args, true)
 	}
-	if out := call("list_test_deploy_services", `{}`, false); !strings.Contains(out, `"services":["partystar-item"]`) {
+	if out := call("list_test_deploy_services", `{}`, false); !strings.Contains(out, `"services":["room","partystar-item"]`) {
 		t.Fatal(out)
 	}
 	if out := call("list_test_deploy_processes", `{"service":"partystar-item"}`, false); !strings.Contains(out, `"processes":[]`) {
@@ -111,6 +113,15 @@ func TestFlowDeploymentThroughAuthenticatedMCP(t *testing.T) {
 		t.Fatalf("invalid/read-only calls reached Flow: %d", webhookCalls.Load())
 	}
 	if out := call("start_test_deployment", `{"service":"partystar-item"}`, false); !strings.Contains(out, `"status":"triggered"`) || webhookCalls.Load() != 1 {
+		t.Fatal(out)
+	}
+	if out := call("list_test_deploy_processes", `{"service":"room"}`, false); !strings.Contains(out, "managed by the Flow pipeline") || webhookCalls.Load() != 1 {
+		t.Fatal(out)
+	}
+	if out := call("plan_test_deployment", `{"service":"room","processes":["http","rpc"]}`, false); !strings.Contains(out, "DEPLOY_SERVER") || webhookCalls.Load() != 1 {
+		t.Fatal(out)
+	}
+	if out := call("start_test_deployment", `{"service":"room","processes":["http","rpc"]}`, false); !strings.Contains(out, `"status":"triggered"`) || webhookCalls.Load() != 2 {
 		t.Fatal(out)
 	}
 	if out := call("get_recent_deployments", `{}`, false); !strings.Contains(out, `"status":"triggered"`) || strings.Contains(out, `"revision":`) {

@@ -33,10 +33,11 @@ type ProcessesInput struct {
 }
 type ProcessesOutput struct {
 	Processes []string `json:"processes"`
+	Message   string   `json:"message,omitempty"`
 }
 type DeploymentInput struct {
 	Service     string   `json:"service" jsonschema:"Allowlisted test service name."`
-	Processes   []string `json:"processes,omitempty" jsonschema:"Exact verified Flow selection. Omit or use an empty list only for a fixed target."`
+	Processes   []string `json:"processes,omitempty" jsonschema:"Flow process selectors forwarded to DEPLOY_SERVER. Omit or use an empty list only for a fixed target."`
 	SkipTests   bool     `json:"skip_tests,omitempty" jsonschema:"Deprecated compatibility field; ignored by Flow."`
 	KeepBackups int      `json:"keep_backups,omitempty" jsonschema:"Deprecated compatibility field; only omitted, 0, or the former default 3 is accepted. Flow controls backups."`
 }

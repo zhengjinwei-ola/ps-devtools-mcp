@@ -26,18 +26,8 @@ const (
 	FlowUnknown   DeploymentStatus = "unknown"
 )
 
-type verifiedFlowSelection struct {
-	Processes []string `json:"processes"`
-	Variable  string   `json:"variable,omitempty"`
-}
-
-type flowTarget struct {
-	url        string
-	selections []verifiedFlowSelection
-}
-
 type FlowService struct {
-	targets map[string]flowTarget
+	targets map[string]string
 	client  flowClient
 	history *Manager
 }
@@ -59,7 +49,7 @@ func (s *FlowService) ListServices(context.Context, ListServicesInput) (ListServ
 	out := ListServicesOutput{Services: []string{}}
 	if s != nil {
 		for _, def := range flowServices {
-			if target := s.targets[def.name]; target.url != "" && len(target.selections) > 0 {
+			if s.targets[def.name] != "" {
 				out.Services = append(out.Services, def.name)
 			}
 		}
@@ -68,85 +58,74 @@ func (s *FlowService) ListServices(context.Context, ListServicesInput) (ListServ
 }
 
 func (s *FlowService) ListProcesses(_ context.Context, input ProcessesInput) (ProcessesOutput, error) {
-	_, target, err := s.target(input.Service)
+	name, _, err := s.target(input.Service)
 	if err != nil {
 		return ProcessesOutput{}, err
 	}
-	options := []string{}
-	for _, selection := range target.selections {
-		for _, process := range selection.Processes {
-			if !slices.Contains(options, process) {
-				options = append(options, process)
-			}
-		}
+	out := ProcessesOutput{Processes: []string{}}
+	if name != "partystar-item" {
+		out.Message = "Process options are managed by the Flow pipeline; this tool does not list them."
 	}
-	slices.Sort(options)
-	return ProcessesOutput{Processes: options}, nil
+	return out, nil
 }
 
 func knownFlowService(name string) bool {
 	return slices.ContainsFunc(flowServices, func(def flowServiceDefinition) bool { return def.name == name })
 }
 
-func (s *FlowService) target(service string) (string, flowTarget, error) {
+func (s *FlowService) target(service string) (string, string, error) {
 	name := canonicalFlowService(service)
 	if !knownFlowService(name) {
-		return "", flowTarget{}, errors.New("service is not allowlisted for Flow")
+		return "", "", errors.New("service is not allowlisted for Flow")
 	}
-	if s == nil || s.targets[name].url == "" {
-		return "", flowTarget{}, errors.New("Flow webhook is not configured for this service")
+	if s == nil || s.targets[name] == "" {
+		return "", "", errors.New("Flow webhook is not configured for this service")
 	}
-	target := s.targets[name]
-	if len(target.selections) == 0 {
-		return "", flowTarget{}, errors.New("no verified Flow target is configured for this service")
-	}
-	return name, target, nil
+	return name, s.targets[name], nil
 }
 
-func (s *FlowService) selection(input DeploymentInput) (string, flowTarget, verifiedFlowSelection, error) {
+func (s *FlowService) request(input DeploymentInput) (string, string, map[string]string, error) {
 	if input.KeepBackups != 0 && input.KeepBackups != 3 {
-		return "", flowTarget{}, verifiedFlowSelection{}, errors.New("Flow does not support non-default keep_backups")
+		return "", "", nil, errors.New("Flow does not support non-default keep_backups")
 	}
-	name, target, err := s.target(input.Service)
+	name, endpoint, err := s.target(input.Service)
 	if err != nil {
-		return "", flowTarget{}, verifiedFlowSelection{}, err
+		return "", "", nil, err
 	}
-	for _, sel := range target.selections {
-		if sameFlowProcesses(sel.Processes, input.Processes) {
-			return name, target, sel, nil
+	processes := input.Processes
+	if name == "partystar-item" {
+		if len(processes) != 0 {
+			return "", "", nil, errors.New("fixed Flow target does not accept processes")
+		}
+		return name, endpoint, map[string]string{}, nil
+	}
+	if len(processes) == 0 || len(processes) > 32 {
+		return "", "", nil, errors.New("provide 1 to 32 Flow process selectors")
+	}
+	for i, p := range processes {
+		if !flowOptionPattern.MatchString(p) || slices.Contains(processes[:i], p) {
+			return "", "", nil, errors.New("invalid or duplicate Flow process selector")
 		}
 	}
-	return "", flowTarget{}, verifiedFlowSelection{}, errors.New("requested processes do not match a verified Flow selection for this service")
-}
-
-func sameFlowProcesses(a, b []string) bool {
-	// Config selections are already unique; check both membership directions
-	// so duplicate caller options cannot stand in for a different option.
-	if len(a) != len(b) {
-		return false
+	value := processes[0]
+	if len(processes) > 1 {
+		encoded, _ := json.Marshal(processes)
+		value = string(encoded)
 	}
-	for _, p := range a {
-		if !slices.Contains(b, p) {
-			return false
-		}
-	}
-	return true
+	return name, endpoint, map[string]string{"DEPLOY_SERVER": value}, nil
 }
 
 func (s *FlowService) Plan(_ context.Context, input DeploymentInput) (CommandOutput, error) {
-	name, _, sel, err := s.selection(input)
+	name, _, payload, err := s.request(input)
 	if err != nil {
 		return CommandOutput{}, err
 	}
-	mode := "verified pipeline defaults"
-	if sel.Variable != "" {
-		mode = "verified character variable " + sel.Variable
-	}
-	return CommandOutput{Output: fmt.Sprintf("Flow service=%s processes=%v (%s); no request sent", name, sel.Processes, mode)}, nil
+	body, _ := json.Marshal(payload)
+	return CommandOutput{Output: fmt.Sprintf("Flow service=%s payload=%s; no request sent", name, body)}, nil
 }
 
 func (s *FlowService) Start(ctx context.Context, input DeploymentInput) (StartDeploymentOutput, error) {
-	name, target, sel, err := s.selection(input)
+	name, endpoint, payload, err := s.request(input)
 	if err != nil {
 		return StartDeploymentOutput{}, err
 	}
@@ -154,19 +133,10 @@ func (s *FlowService) Start(ctx context.Context, input DeploymentInput) (StartDe
 	if err != nil {
 		return StartDeploymentOutput{}, err
 	}
-	payload := map[string]string{}
-	if sel.Variable != "" {
-		value := sel.Processes[0]
-		if len(sel.Processes) > 1 {
-			encoded, _ := json.Marshal(sel.Processes)
-			value = string(encoded)
-		}
-		payload[sel.Variable] = value
-	}
 	started := time.Now().UTC()
-	status, message := s.client.trigger(ctx, target.url, payload)
+	status, message := s.client.trigger(ctx, endpoint, payload)
 	completed := time.Now().UTC()
-	task := DeploymentTask{DeploymentID: id, Service: name, Processes: append([]string{}, sel.Processes...), Status: status, Stage: "flow_trigger", StartedAt: started, CompletedAt: &completed, DurationMS: completed.Sub(started).Milliseconds(), Slack: map[string]NotificationDelivery{}, Logs: []string{message}}
+	task := DeploymentTask{DeploymentID: id, Service: name, Processes: append([]string{}, input.Processes...), Status: status, Stage: "flow_trigger", StartedAt: started, CompletedAt: &completed, DurationMS: completed.Sub(started).Milliseconds(), Slack: map[string]NotificationDelivery{}, Logs: []string{message}}
 	if status != FlowTriggered {
 		task.Error = message
 	}

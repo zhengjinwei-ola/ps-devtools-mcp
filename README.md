@@ -6,7 +6,7 @@
 - `query_test_redis` / `inspect_test_redis`：查询 004 本机 Redis，只开放有界只读命令；
 - `list_test_log_sources` / `search_test_logs` / `trace_test_logs`：通过同机日志 MCP 查询白名单日志并脱敏；
 - `get_test_user_snapshot`：读取固定的非敏感用户、VIP 与背包诊断字段。
-- `list_test_deploy_services` / `list_test_deploy_processes` / `plan_test_deployment`：查看已配置的 Flow 白名单目标并无副作用校验本次选择；
+- `list_test_deploy_services` / `list_test_deploy_processes` / `plan_test_deployment`：查看已配置的 Flow 服务、确认选项由何处管理，并无副作用预览请求；
 - `start_test_deployment`：向已配置的 004 Flow 发送一次触发请求；`triggered` 表示受理，不代表部署完成；
 - `get_test_deployment_status` / `get_test_deployment_logs`：读取本地触发记录或旧部署历史；`deploy_test_service` / `cancel_test_deployment` 已退役，分别改用 Flow 触发和 Flow 控制台取消；
 - `get_recent_deployments`：查看最近 50 条结构化部署记录；配置 `PS_MCP_DEPLOY_HISTORY_PATH` 后历史落盘，MCP 进程重启仍可查询；
@@ -17,7 +17,7 @@
 - `list_testbot_endpoints` / `call_testbot_api`：自动登录配置的测试用户并调用预登记用户接口。
 - `call_test_readonly_api`：从 004 发起任意 HTTP/HTTPS 请求，支持自定义 URL、方法、参数、Header 和请求体。
 
-Flow 配置、未确认的目标、切换和撤回方法见 [004 部署说明](docs/deploy-server.md)。无配置、目标不支持或触发失败都不回退到 004 本机代码发布；结果不明确时先查 Flow 运行记录，不盲目重发。
+每个服务只需配置自己的 Webhook URL；动态部署选项由 Flow 管理。切换和撤回方法见 [004 部署说明](docs/deploy-server.md)。无配置、目标不支持或触发失败都不回退到 004 本机代码发布；结果不明确时先查 Flow 运行记录，不盲目重发。
 
 服务不提供 Shell 或任意文件路径。`call_test_readonly_api` 是仅供已认证使用者调试测试环境的通用 HTTP 客户端，可访问 004 能够连接的任意 HTTP/HTTPS 地址。日志文件读取能力只有 `tail_test_process_logs` 与 `list_test_log_files`：路径与 glob 只来自服务端白名单配置（`PS_MCP_PROCESS_LOGS_CONFIG`，见 `config/process-logs.004.example.json`），不接受调用方传入路径；按文件名取尾部时也只允许 `log_files_root` 内不含路径分隔符的裸文件名（lstat 校验为普通文件，符号链接与目录一律拒绝），仍不开放 `/home/ecs-user/log/*.log` 这种任意路径读取。独立进程查询与重启仍走固定路径脚本的 `status` 和 `restart`。数据库密码、MCP Token 和 Flow Webhook URL 只能放在权限受限的部署环境文件中，禁止提交到 Git。
 

@@ -171,13 +171,13 @@ func New(services Services) *mcp.Server {
 		return nil, output, err
 	})
 	mcp.AddTool(server, &mcp.Tool{
-		Name: "list_test_deploy_processes", Description: "List selectable Flow process options (not Supervisor names). An empty list denotes a configured fixed target. Only verified combinations can be triggered.",
+		Name: "list_test_deploy_processes", Description: "Report whether the configured Flow target is fixed or its process options are managed by the pipeline. Does not query Flow or Supervisor.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input testdeploy.ProcessesInput) (*mcp.CallToolResult, testdeploy.ProcessesOutput, error) {
 		output, err := services.TestFlow.ListProcesses(ctx, input)
 		return nil, output, err
 	})
 	addFlowTool(server, &mcp.Tool{
-		Name: "plan_test_deployment", Description: "Validate an allowlisted Flow selection without sending a request or deploying.",
+		Name: "plan_test_deployment", Description: "Preview a configured Flow request after checking argument format, without sending it or deploying.",
 		Annotations:  &mcp.ToolAnnotations{ReadOnlyHint: true},
 		OutputSchema: json.RawMessage(`{"type":"object","required":["output"],"properties":{"output":{"type":"string"}}}`),
 	}, services.TestFlow.Plan)

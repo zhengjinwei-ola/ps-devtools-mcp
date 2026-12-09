@@ -12,17 +12,12 @@
 | `banban_server` | `PS_MCP_FLOW_BANBAN_SERVER_WEBHOOK_URL` | 核对 `cli_room_message`、`cli_mysql_to_es`、`cli_mysql_to_nsq` 的实际选项及传参。 |
 | `partystar-item` | `PS_MCP_FLOW_PARTYSTAR_ITEM_WEBHOOK_URL` | 核对固定发布目标与默认分支；不接收进程选择。 |
 
-运维将 URL 放入权限为 `0600` 的实际服务环境文件。只允许官方 HTTPS 通用 Webhook 地址；URL 内含凭据，不能用作可展示的控制台链接，不进 Git 或日志。仅设置 URL 不启用触发；还需在 `PS_MCP_FLOW_VERIFIED_TARGETS_JSON` 声明已核实的精确选择组合（缺配置时默认停用）。以下仅为格式示例，假地址不得用于触发，示例选择不代表已核实：
+运维将 URL 放入权限为 `0600` 的实际服务环境文件。只允许官方 HTTPS 通用 Webhook 地址；URL 内含凭据，不能用作可展示的控制台链接，不进 Git 或日志。配置对应 URL 即启用该服务，缺 URL 时停用；无需登记进程组合。旧 `PS_MCP_FLOW_VERIFIED_TARGETS_JSON` 已不再读取，可从服务环境文件移除。
 
-```sh
-PS_MCP_FLOW_PARTYSTAR_WEBHOOK_URL='https://flow-openapi.aliyun.com/pipeline/webhook/FAKE_PARTYSTAR'
-PS_MCP_FLOW_PARTYSTAR_ITEM_WEBHOOK_URL='https://flow-openapi.aliyun.com/pipeline/webhook/FAKE_ITEM'
-PS_MCP_FLOW_VERIFIED_TARGETS_JSON='{"partystar":[{"processes":["http"]},{"processes":["rpc"],"variable":"DEPLOY_SERVER"}],"partystar-item":[{"processes":[]}]}'
-```
-
-- 不带 `variable` 时发送 `{}`。只有确认选中的进程（或固定目标）、代码源、默认分支和环境与实际部署完全一致时才声明；每服务最多一个默认组合。
-- 需要传部署参数时，`variable` 只允许 `DEPLOY_SERVER`。单选发送字符串，多选发送配置顺序的紧凑 JSON 数组字符串。先在不发布、不重启的诊断步骤用非默认值确认 Webhook 覆盖生效且目标正确，再加配置；把默认值发送成功不算验证。未经验证的组合不启用。
-- `list_test_deploy_services` 只列可触发服务；`list_test_deploy_processes` 列已核实的选项合集（固定目标返回 `[]`），不意味着可任意组合。用 `plan_test_deployment` 校验本次组合，不发请求。固定目标调用示例：`{"service":"partystar-item"}`；其他服务须显式选择。旧 `skip_tests` 忽略，`keep_backups` 只接受省略、`0` 或旧默认 `3`。
+- `partystar`、`room`、`oversea`、`banban_server` 调用时显式提供 `processes`。MCP 只校验格式及数量（1–32 个不重复的选择器，每项 1–128 字符，以字母或数字开头，其后可含字母、数字、点、下划线及连字符）。仅发送 `DEPLOY_SERVER`：单选为字符串，多选为按请求顺序编码的紧凑 JSON 数组字符串。不校验是否属于某个流水线的选项，也不主动回落到默认目标。
+- `partystar-item` 固定目标：省略 `processes` 或传 `[]`，发送 `{}`；非空选择会被拒绝。
+- 示例：`{"service":"room","processes":["http","rpc"]}` 生成 `{"DEPLOY_SERVER":"[\"http\",\"rpc\"]"}`。用 `plan_test_deployment` 预览，不发请求。云效是否实际覆盖运行选择变量须通过同次运行的参数或部署日志确认；若忽略覆盖，可能使用默认目标。
+- `list_test_deploy_services` 列出已配置 URL 的服务；`list_test_deploy_processes` 不读取云效动态选项，对动态服务返回空列表并说明选项由流水线管理，固定目标返回空列表。旧 `skip_tests` 忽略，`keep_backups` 只接受省略、`0` 或旧默认 `3`。
 - `triggered` 仅表示 HTTP 2xx 且 Flow 返回 `successful:true`；`rejected` 表示 Flow 明确拒绝；`unknown` 表示结果无法确认。后两种状态也可返回本地记录 ID，不代表工具调用已成功触发。不会自动重发或跟随重定向；结果未知时先到目标流水线查运行记录。
 - `deployment_id` 仅指本地触发记录，不是 Flow 运行 ID。状态、日志和最近记录继续支持旧历史以及新触发记录；`completed_at` 指触发请求结束，不是部署完成。不从最新运行推断本次结果，不再由 MCP 运行旧发布 Slack 通知或部署后探针。验收需人工关联同次 Flow 运行、部署日志、实际 revision 与目标进程运行状态。
 
