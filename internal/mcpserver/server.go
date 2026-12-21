@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/adminaudit"
@@ -104,6 +106,12 @@ type Services struct {
 }
 
 func New(services Services) *mcp.Server {
+	server, _ := NewWithToolNames(services)
+	return server
+}
+
+// NewWithToolNames returns the MCP server and the names actually registered on it.
+func NewWithToolNames(services Services) (*mcp.Server, []string) {
 	server := &toolRegistry{
 		Server:     mcp.NewServer(&mcp.Implementation{Name: Name, Version: Version}, nil),
 		typedTools: make(map[string]bool),
@@ -296,7 +304,7 @@ func New(services Services) *mcp.Server {
 	if services.Audit != nil || services.Snapshot != nil {
 		server.AddReceivingMiddleware(server.callMiddleware(services))
 	}
-	return server.Server
+	return server.Server, slices.Sorted(maps.Keys(server.typedTools))
 }
 
 // These schemas are explicit because jsonschema-go represents interface{} as the

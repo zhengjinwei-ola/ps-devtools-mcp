@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/olaola-chat/ps-devtools-mcp/internal/runtimeconfig"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/testdb"
 )
 
@@ -41,9 +42,17 @@ func NewService(client Client, logger *log.Logger) *Service {
 	return &Service{client: client, logger: logger}
 }
 
+// MaxItems returns the collection bound for the current tool call.
+func MaxItems(ctx context.Context) int {
+	if maxItems := runtimeconfig.FromContext(ctx).RedisMaxItems; maxItems > 0 {
+		return min(maxItems, runtimeconfig.MaxRedisItems)
+	}
+	return runtimeconfig.MaxRedisItems
+}
+
 func (s *Service) Query(ctx context.Context, input QueryInput) (QueryOutput, error) {
 	input.Command = strings.TrimSpace(input.Command)
-	if err := ValidateReadOnlyCommand(input.Command); err != nil {
+	if err := validateReadOnlyCommand(input.Command, MaxItems(ctx)); err != nil {
 		return QueryOutput{}, fmt.Errorf("validate redis command: %w", err)
 	}
 

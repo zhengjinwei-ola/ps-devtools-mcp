@@ -65,3 +65,35 @@ func TestPublishUsesAuthenticatedIdentityAndReportsUncertainty(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateExpandedSettings(t *testing.T) {
+	const origin = "https://admin.example.invalid"
+	handler, err := New(Options{Origin: origin, ToolNames: []string{"query_test_redis", "get_mcp_info"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		settings string
+		status   int
+		want     string
+	}{
+		{`{"redis_max_items":12,"disabled_tools":["query_test_redis","query_test_redis"],"testbot_ranges":[]}`,
+			http.StatusOK, `"disabled_tools":["query_test_redis"],"testbot_ranges":[]`},
+		{`{"disabled_tools":["get_mcp_info"]}`, http.StatusBadRequest, "invalid_input"},
+		{`{"readonly_api_max_kb":4}`, http.StatusBadRequest, "invalid_input"},
+	} {
+		body := `{"query_max_rows":30,"settings":` + tc.settings + "}"
+		r := httptest.NewRequest(http.MethodPost, "/api/config/validate", strings.NewReader(body))
+		r = r.WithContext(context.WithValue(r.Context(), unixConnKey{}, true))
+		r.Header.Set(actorHeader, "alice")
+		r.Header.Set(roleHeader, "admin")
+		r.Header.Set("Origin", origin)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set(csrfHeader, handler.csrfToken(identity{Actor: "alice", Role: "admin"}))
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.want) {
+			t.Fatalf("status=%d body=%s", w.Code, w.Body)
+		}
+	}
+}

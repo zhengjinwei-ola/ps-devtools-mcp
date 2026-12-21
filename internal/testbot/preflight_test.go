@@ -8,7 +8,41 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/olaola-chat/ps-devtools-mcp/internal/runtimeconfig"
 )
+
+func TestCandidatePreflightUsesRuntimeScope(t *testing.T) {
+	startup := []PreflightRange{{Prefix: "55501000", From: 1, To: 1}}
+	calls := 0
+	service, err := NewDevPreflight(&http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		calls++
+		return nil, errors.New("fixture lookup failed")
+	})}, "99", startup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		ranges []PreflightRange
+		number string
+		allow  bool
+	}{
+		{name: "nil uses startup scope", number: "5550100001", allow: true},
+		{name: "empty rejects startup number", ranges: []PreflightRange{}, number: "5550100001"},
+		{name: "replacement rejects startup number", ranges: []PreflightRange{{Prefix: "55501000", From: 2, To: 2}}, number: "5550100001"},
+		{name: "replacement allows new number", ranges: []PreflightRange{{Prefix: "55501000", From: 2, To: 2}}, number: "5550100002", allow: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := calls
+			ctx := runtimeconfig.Bind(context.Background(), runtimeconfig.Snapshot{Settings: runtimeconfig.Settings{TestBotRanges: tc.ranges}})
+			_, err := service.Check(ctx, CandidatePreflightInput{Area: "99", Numbers: []string{tc.number}})
+			if (err == nil) != tc.allow || (calls > before) != tc.allow {
+				t.Fatal("candidate admission did not match runtime scope")
+			}
+		})
+	}
+}
 
 func TestCandidatePreflightRejectsWholeInvalidBatch(t *testing.T) {
 	const fixture = "5550100001"

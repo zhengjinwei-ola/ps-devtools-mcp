@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/olaola-chat/ps-devtools-mcp/internal/runtimeconfig"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/testredis"
 )
 
@@ -42,5 +43,20 @@ func TestInspectRejectsUnsafeKey(t *testing.T) {
 	service := NewService(&stubRedis{}, nil)
 	if _, err := service.Inspect(context.Background(), InspectInput{Key: "a b"}); err == nil {
 		t.Fatal("key with whitespace was accepted")
+	}
+}
+
+func TestInspectAppliesRuntimeBoundToDefaultAndExplicitLimit(t *testing.T) {
+	redis := &stubRedis{}
+	service := NewService(redis, nil)
+	ctx := runtimeconfig.Bind(context.Background(), runtimeconfig.Snapshot{Settings: runtimeconfig.Settings{RedisMaxItems: 2}})
+	if _, err := service.Inspect(ctx, InspectInput{Key: "vip:user:1", MaxItems: 3}); err == nil || len(redis.commands) != 0 {
+		t.Fatal("oversized inspection reached Redis")
+	}
+	if _, err := service.Inspect(ctx, InspectInput{Key: "vip:user:1"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(redis.commands) != 3 || redis.commands[2] != "HSCAN vip:user:1 0 COUNT 2" {
+		t.Fatalf("commands = %v", redis.commands)
 	}
 }

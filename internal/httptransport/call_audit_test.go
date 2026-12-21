@@ -42,8 +42,12 @@ func TestCallAuditDispatchAndPrivacy(t *testing.T) {
 	defer audit.Close(ctx)
 	server := mcpserver.New(mcpserver.Services{
 		Audit: audit, AuditPrincipal: Principal,
-		Snapshot: func() runtimeconfig.Snapshot { return runtimeconfig.Snapshot{Version: 42, MaxRows: 3} },
-		MCPInfo:  mcpinfo.NewService(mcpserver.Version, "fixture_revision", "http", "fixture_address"),
+		Snapshot: func() runtimeconfig.Snapshot {
+			return runtimeconfig.Snapshot{Version: 42, MaxRows: 3, Settings: runtimeconfig.Settings{
+				DisabledTools: []string{"query_test_redis"},
+			}}
+		},
+		MCPInfo: mcpinfo.NewService(mcpserver.Version, "fixture_revision", "http", "fixture_address"),
 	})
 	handler := NewHandler(server, map[string]string{"fixture_actor": "fixture_token"}, 1, nil)
 
@@ -63,6 +67,7 @@ func TestCallAuditDispatchAndPrivacy(t *testing.T) {
 		name, args, tool, outcome, response string
 	}{
 		{"get_mcp_info", `{}`, "get_mcp_info", "success", "fixture_revision"},
+		{"query_test_redis", `{"command":"GET fixture"}`, "query_test_redis", "disabled", "temporarily unavailable for maintenance"},
 		{"cancel_test_deployment", `{"deployment_id":"fixture_arg"}`, "cancel_test_deployment", "tool_error", "retired"},
 		{"get_mcp_info", `"fixture_argument"`, "get_mcp_info", "protocol_error", "isError"},
 		{"plan_test_deployment", `{"service":null}`, "plan_test_deployment", "protocol_error", "invalid Flow deployment arguments"},

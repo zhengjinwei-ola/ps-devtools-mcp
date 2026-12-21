@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/olaola-chat/ps-devtools-mcp/internal/runtimeconfig"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/testdb"
 )
 
@@ -41,6 +42,28 @@ func TestServiceRejectsWriteBeforeCallingEndpoint(t *testing.T) {
 	_, err := service.Query(context.Background(), QueryInput{Command: "DEL vip:user:1"})
 	if err == nil || client.calls != 0 {
 		t.Fatalf("error = %v, calls = %d", err, client.calls)
+	}
+}
+
+func TestServiceAppliesRuntimeCollectionBounds(t *testing.T) {
+	client := &stubQueryClient{}
+	service := NewService(NewHTTPClient(client), nil)
+	ctx := runtimeconfig.Bind(context.Background(), runtimeconfig.Snapshot{Settings: runtimeconfig.Settings{RedisMaxItems: 2}})
+	for _, command := range []string{
+		"LRANGE key 0 2", "ZRANGE key 1 3", "ZREVRANGE key 1 3",
+		"SCAN 0 COUNT 3", "HSCAN key 0 COUNT 3", "SSCAN key 0 COUNT 3", "ZSCAN key 0 COUNT 3",
+	} {
+		if _, err := service.Query(ctx, QueryInput{Command: command}); err == nil {
+			t.Errorf("%q exceeded the runtime bound", command)
+		}
+	}
+	if client.calls != 0 {
+		t.Fatalf("rejected commands made %d upstream calls", client.calls)
+	}
+	for _, command := range []string{"LRANGE key 1 2", "SCAN 0 COUNT 2"} {
+		if _, err := service.Query(ctx, QueryInput{Command: command}); err != nil {
+			t.Errorf("%q should be allowed: %v", command, err)
+		}
 	}
 }
 

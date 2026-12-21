@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+
+	"github.com/olaola-chat/ps-devtools-mcp/internal/runtimeconfig"
 )
 
 const maxPreflightCandidates = 16
@@ -53,6 +55,7 @@ func (p *DevPreflight) Check(ctx context.Context, in CandidatePreflightInput) (C
 		return CandidatePreflightOutput{}, errors.New("area is not reserved for TestBot preflight")
 	}
 	// Check the whole batch before sending anything: the upstream logs lookup inputs.
+	reserved := activePreflightRanges(ctx, p.reserved)
 	seen := make(map[string]bool, len(in.Numbers))
 	for i, number := range in.Numbers {
 		if !digits(number, 6, 15) || number[0] == '0' {
@@ -61,7 +64,7 @@ func (p *DevPreflight) Check(ctx context.Context, in CandidatePreflightInput) (C
 		if seen[number] {
 			return CandidatePreflightOutput{}, fmt.Errorf("candidate %d is a duplicate", i+1)
 		}
-		if !slices.ContainsFunc(p.reserved, func(r PreflightRange) bool { return r.contains(number) }) {
+		if !containsPreflightRange(reserved, number) {
 			return CandidatePreflightOutput{}, fmt.Errorf("candidate %d is not reserved for TestBot preflight", i+1)
 		}
 		seen[number] = true
@@ -76,6 +79,13 @@ func (p *DevPreflight) Check(ctx context.Context, in CandidatePreflightInput) (C
 		out.Candidates = append(out.Candidates, CandidateStatus{Index: i + 1, Status: status})
 	}
 	return out, nil
+}
+
+func activePreflightRanges(ctx context.Context, fallback []PreflightRange) []PreflightRange {
+	if ranges := runtimeconfig.FromContext(ctx).TestBotRanges; ranges != nil {
+		return ranges
+	}
+	return fallback
 }
 
 func (p *DevPreflight) lookup(ctx context.Context, number string) string {

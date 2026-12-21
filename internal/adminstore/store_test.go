@@ -33,7 +33,9 @@ func TestPublishTransaction(t *testing.T) {
 			if scenario.want == ErrConflict {
 				mock.ExpectRollback()
 			} else {
-				mock.ExpectExec("INSERT INTO ps_devtools_config_versions").WithArgs(25, nil, sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(7, 1))
+				mock.ExpectQuery("SELECT query_max_rows, settings_json FROM ps_devtools_config_versions").WithArgs(uint64(6)).
+					WillReturnRows(sqlmock.NewRows([]string{"query_max_rows", "settings_json"}).AddRow(30, nil))
+				mock.ExpectExec("INSERT INTO ps_devtools_config_versions").WithArgs(25, sqlmock.AnyArg(), nil, sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(7, 1))
 				mock.ExpectExec("UPDATE ps_devtools_config_current").WithArgs(uint64(7), uint64(6)).WillReturnResult(sqlmock.NewResult(0, 1))
 				audit := mock.ExpectExec("INSERT INTO ps_devtools_admin_audit").WithArgs("admin", "publish", uint64(6), uint64(7), sqlmock.AnyArg())
 				if scenario.auditError {
@@ -78,10 +80,10 @@ func TestRollbackCreatesNewVersionWithSource(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery("SELECT version_id FROM ps_devtools_config_current WHERE id = 1 FOR UPDATE").
 		WillReturnRows(sqlmock.NewRows([]string{"version_id"}).AddRow(6))
-	mock.ExpectQuery("SELECT query_max_rows FROM ps_devtools_config_versions").WithArgs(uint64(3)).
-		WillReturnRows(sqlmock.NewRows([]string{"query_max_rows"}).AddRow(40))
+	mock.ExpectQuery("SELECT query_max_rows, settings_json FROM ps_devtools_config_versions").WithArgs(uint64(3)).
+		WillReturnRows(sqlmock.NewRows([]string{"query_max_rows", "settings_json"}).AddRow(40, nil))
 	mock.ExpectExec("INSERT INTO ps_devtools_config_versions").
-		WithArgs(40, uint64(3), sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(7, 1))
+		WithArgs(40, sqlmock.AnyArg(), uint64(3), sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(7, 1))
 	mock.ExpectExec("UPDATE ps_devtools_config_current").
 		WithArgs(uint64(7), uint64(6)).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec("INSERT INTO ps_devtools_admin_audit").
@@ -92,6 +94,10 @@ func TestRollbackCreatesNewVersionWithSource(t *testing.T) {
 	version, err := New(db).Rollback(context.Background(), "admin", 6, 3)
 	if err != nil || version.ID != 7 || version.MaxRows != 40 || version.RollbackFrom == nil || *version.RollbackFrom != 3 {
 		t.Fatalf("rollback version=%+v err=%v", version, err)
+	}
+	if settings := version.Settings; settings.RedisMaxItems != 500 || settings.ReadOnlyAPITimeoutSec != 12 ||
+		settings.ReadOnlyAPIMaxKB != 2048 || settings.TestBotRanges != nil || len(settings.DisabledTools) != 0 {
+		t.Fatal("rollback of a legacy version did not restore startup defaults")
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)

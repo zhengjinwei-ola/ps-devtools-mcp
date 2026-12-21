@@ -6,6 +6,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/olaola-chat/ps-devtools-mcp/internal/runtimeconfig"
 )
 
 type enrollmentStub struct {
@@ -99,6 +101,31 @@ func TestRunEnrollmentOutsideRangeRejectsRegistrationWithoutUpstream(t *testing.
 	}
 	if len(stub.codes)+len(stub.passwords)+len(stub.lookups) != 0 {
 		t.Fatal("rejected request reached upstream")
+	}
+}
+
+func TestRunEnrollmentUsesRuntimeRangeAndRetainsLoginAllowlist(t *testing.T) {
+	stub := &mobileEnrollmentStub{}
+	run, err := NewMobileRun(stub, "99", []PreflightRange{{Prefix: "55501000", From: 1, To: 2}}, "123456")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := run.ConfigureLoginMobiles(`["5550100099"]`); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	empty := runtimeconfig.Bind(ctx, runtimeconfig.Snapshot{Settings: runtimeconfig.Settings{TestBotRanges: []PreflightRange{}}})
+	if _, err := run.EnrollMobile(empty, MobileEnrollmentInput{Mobile: "5550100001", Mode: "register"}); err == nil || len(stub.lookups) != 0 {
+		t.Fatal("empty runtime scope allowed a startup registration")
+	}
+	if _, err := run.EnrollMobile(empty, MobileEnrollmentInput{Mobile: "5550100099", Password: "fixture", Mode: "login"}); err != nil {
+		t.Fatal("empty runtime scope blocked an explicit login account")
+	}
+	replacement := runtimeconfig.Bind(ctx, runtimeconfig.Snapshot{Settings: runtimeconfig.Settings{
+		TestBotRanges: []PreflightRange{{Prefix: "55501000", From: 3, To: 3}},
+	}})
+	if _, err := run.EnrollMobile(replacement, MobileEnrollmentInput{Mobile: "5550100003", Mode: "register"}); err != nil {
+		t.Fatal("replacement range did not authorize registration")
 	}
 }
 

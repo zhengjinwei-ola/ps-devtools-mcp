@@ -2,6 +2,7 @@ package runtimeconfig
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -12,6 +13,11 @@ const MaxRows = 500
 type Snapshot struct {
 	Version uint64 `json:"version"`
 	MaxRows int    `json:"max_rows"`
+	Settings
+}
+
+func (s Snapshot) IsToolDisabled(name string) bool {
+	return name != "get_mcp_info" && slices.Contains(s.DisabledTools, name)
 }
 
 type Status struct {
@@ -32,14 +38,16 @@ func New(supported bool, load func(context.Context) (Snapshot, error)) *State {
 	status := Status{Sync: "unsupported"}
 	if supported {
 		status.Sync = "not_loaded"
-		status.Snapshot.MaxRows = MaxRows
+		status.Snapshot = Snapshot{MaxRows: MaxRows, Settings: BaselineSettings()}
 	}
 	s.status.Store(status)
 	return s
 }
 
 func (s *State) Status() Status {
-	return s.status.Load().(Status)
+	status := s.status.Load().(Status)
+	status.Snapshot.Settings = status.Snapshot.Settings.clone()
+	return status
 }
 
 func (s *State) Refresh(ctx context.Context) {
@@ -53,13 +61,14 @@ func (s *State) Refresh(ctx context.Context) {
 	now := time.Now().UTC()
 	status.CheckedAt = &now
 	switch {
-	case err != nil || (next.Version != 0 && (next.MaxRows < 1 || next.MaxRows > MaxRows)):
+	case err != nil || (next.Version != 0 && (next.MaxRows < 1 || next.MaxRows > MaxRows || !next.Settings.valid())):
 		status.Sync = "failed"
 	case next.Version == 0:
 		status.Sync = "baseline"
-		status.Snapshot = Snapshot{MaxRows: MaxRows}
+		status.Snapshot = Snapshot{MaxRows: MaxRows, Settings: BaselineSettings()}
 	default:
 		status.Sync = "loaded"
+		next.Settings = next.Settings.clone()
 		status.Snapshot = next
 	}
 	s.status.Store(status)

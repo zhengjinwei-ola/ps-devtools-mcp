@@ -6,6 +6,9 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/olaola-chat/ps-devtools-mcp/internal/runtimeconfig"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -42,5 +45,29 @@ func TestServiceRejectsInvalidURL(t *testing.T) {
 	}
 	if _, err := service.Call(context.Background(), CallInput{URL: "not-a-url"}); err == nil {
 		t.Fatal("invalid URL was accepted")
+	}
+}
+
+func TestServiceAppliesSnapshotToRequestAndResponse(t *testing.T) {
+	client := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		deadline, ok := request.Context().Deadline()
+		if !ok || time.Until(deadline) > time.Second {
+			t.Fatal("request is missing its one-second runtime deadline")
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(strings.Repeat("x", 16<<10+1))),
+		}, nil
+	})}
+	service, err := NewService(client, 32<<10, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := runtimeconfig.Bind(context.Background(), runtimeconfig.Snapshot{Settings: runtimeconfig.Settings{
+		ReadOnlyAPITimeoutSec: 1, ReadOnlyAPIMaxKB: 16,
+	}})
+	output, err := service.Call(ctx, CallInput{URL: "http://example.invalid/read"})
+	if err != nil || !output.Truncated {
+		t.Fatalf("expected a truncated response, truncated=%t err=%v", output.Truncated, err)
 	}
 }

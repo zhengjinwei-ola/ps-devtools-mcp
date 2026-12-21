@@ -84,7 +84,7 @@ func (r *MobileRun) EnrollMobile(ctx context.Context, in MobileEnrollmentInput) 
 	if mode != "auto" && mode != "register" && mode != "login" {
 		return RunBot{}, errors.New("invalid TestBot enrollment mode")
 	}
-	if !containsPreflightRange(r.reserved, in.Mobile) {
+	if !containsPreflightRange(activePreflightRanges(ctx, r.reserved), in.Mobile) {
 		if mode == "register" {
 			return RunBot{}, errors.New("mobile is not reserved for TestBot registration")
 		}
@@ -195,7 +195,7 @@ func (r *MobileRun) EnrollMobile(ctx context.Context, in MobileEnrollmentInput) 
 }
 func containsPreflightRange(ranges []PreflightRange, mobile string) bool {
 	for _, r := range ranges {
-		if r.contains(mobile) {
+		if r.Contains(mobile) {
 			return true
 		}
 	}

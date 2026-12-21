@@ -245,6 +245,16 @@ func TestLocalAdminMCP(t *testing.T) {
 	restored := publish("rollback", fmt.Sprintf(`{"base_version":%d,"source_version":%d}`, tight.ID, baseline.ID))
 	query(false)
 	audited(restored.ID, "success")
+	disabled := publish("publish", fmt.Sprintf(`{"base_version":%d,"query_max_rows":500,"settings":{"disabled_tools":["query_test_db"]}}`, restored.ID))
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "query_test_db",
+		Arguments: map[string]any{"engine": 1, "statement": statement}})
+	if err != nil || result == nil || !result.IsError {
+		t.Fatal("disabled tool did not return a maintenance error")
+	}
+	audited(disabled.ID, "disabled")
+	restored = publish("rollback", fmt.Sprintf(`{"base_version":%d,"source_version":%d}`, disabled.ID, restored.ID))
+	query(false)
+	audited(restored.ID, "success")
 
 	_, err = root.ExecContext(ctx, `CREATE TRIGGER force_call_audit_failure BEFORE INSERT ON ps_devtools_mcp_calls
 		FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'local fixture failure'`)

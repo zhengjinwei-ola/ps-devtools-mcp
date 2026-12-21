@@ -81,6 +81,34 @@ func NewService(config Config, logger *log.Logger) *Service {
 	}
 }
 
+// Sources reports only configured names and whether file listing is configured.
+func (s *Service) Sources() ([]string, bool) {
+	names := make([]string, 0, len(s.sources))
+	for name := range s.sources {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names, s.logFilesRoot != ""
+}
+
+// Check validates local configuration and directory availability without loading logs.
+func (s *Service) Check(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s.logFilesRoot == "" {
+		if len(s.sources) == 0 {
+			return fmt.Errorf("no process logs configured")
+		}
+		return nil
+	}
+	info, err := os.Stat(s.logFilesRoot)
+	if err != nil || !info.IsDir() {
+		return fmt.Errorf("log directory unavailable")
+	}
+	return nil
+}
+
 // cleanLogFilesRoot 规整日志根目录；未配置时保持为空，避免 Clean 把空串
 // 变成 "." 导致列表落在服务进程的工作目录上。
 func cleanLogFilesRoot(root string) string {

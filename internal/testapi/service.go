@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/olaola-chat/ps-devtools-mcp/internal/redact"
+	"github.com/olaola-chat/ps-devtools-mcp/internal/runtimeconfig"
 )
 
 const maxRequestBodyBytes = 64 << 10
@@ -69,6 +70,16 @@ func (s *Service) Call(ctx context.Context, input CallInput) (CallOutput, error)
 		}
 		body = bytes.NewReader(encoded)
 	}
+	snapshot := runtimeconfig.FromContext(ctx)
+	if snapshot.ReadOnlyAPITimeoutSec > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(snapshot.ReadOnlyAPITimeoutSec)*time.Second)
+		defer cancel()
+	}
+	maxResponseBytes := s.maxResponseBytes
+	if snapshot.ReadOnlyAPIMaxKB > 0 {
+		maxResponseBytes = min(maxResponseBytes, int64(snapshot.ReadOnlyAPIMaxKB)<<10)
+	}
 	req, err := http.NewRequestWithContext(ctx, method, parsed.String(), body)
 	if err != nil {
 		return CallOutput{}, fmt.Errorf("create read-only request: %w", err)
@@ -88,14 +99,14 @@ func (s *Service) Call(ctx context.Context, input CallInput) (CallOutput, error)
 		return CallOutput{}, fmt.Errorf("call read-only endpoint: %w", err)
 	}
 	defer resp.Body.Close()
-	limited := io.LimitReader(resp.Body, s.maxResponseBytes+1)
+	limited := io.LimitReader(resp.Body, maxResponseBytes+1)
 	data, err := io.ReadAll(limited)
 	if err != nil {
 		return CallOutput{}, fmt.Errorf("read endpoint response: %w", err)
 	}
-	truncated := int64(len(data)) > s.maxResponseBytes
+	truncated := int64(len(data)) > maxResponseBytes
 	if truncated {
-		data = data[:s.maxResponseBytes]
+		data = data[:maxResponseBytes]
 	}
 	output := CallOutput{
 		URL: parsed.String(), Method: method, StatusCode: resp.StatusCode,

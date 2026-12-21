@@ -33,11 +33,12 @@ func (s *Service) Inspect(ctx context.Context, input InspectInput) (InspectOutpu
 		return InspectOutput{}, err
 	}
 	maxItems := input.MaxItems
+	limit := testredis.MaxItems(ctx)
 	if maxItems == 0 {
-		maxItems = 100
+		maxItems = min(100, limit)
 	}
-	if maxItems < 1 || maxItems > 500 {
-		return InspectOutput{}, fmt.Errorf("max_items must be between 1 and 500")
+	if maxItems < 1 || maxItems > limit {
+		return InspectOutput{}, fmt.Errorf("max_items must be between 1 and %d", limit)
 	}
 	started := time.Now()
 	output := InspectOutput{Key: input.Key}

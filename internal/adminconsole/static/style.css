@@ -28,7 +28,7 @@ p { margin-block: 8px; }
 .metrics div { border-top: 1px solid var(--line); padding: 10px 2px; }
 dt, .notice { color: var(--muted); font-size: 13px; }
 dd { margin: 3px 0 0; overflow-wrap: anywhere; }
-button, input, select { min-height: 36px; border: 1px solid #aebdb2; background: #fff; color: inherit; border-radius: 5px; padding: 5px 9px; font: inherit; }
+button, input, select, textarea { min-height: 36px; border: 1px solid #aebdb2; background: #fff; color: inherit; border-radius: 5px; padding: 5px 9px; font: inherit; }
 button { cursor: pointer; white-space: nowrap; }
 button:disabled { cursor: default; opacity: .55; }
 button:not(:disabled):hover { border-color: var(--green); }
@@ -36,7 +36,19 @@ button:not(:disabled):hover { border-color: var(--green); }
 :focus-visible { outline: 2px solid #1664ae; outline-offset: 2px; }
 form { margin-block: 14px; display: flex; gap: 10px; align-items: end; flex-wrap: wrap; }
 label { display: grid; gap: 3px; color: var(--muted); font-size: 13px; min-width: 0; max-width: 100%; }
-input, select { width: 100%; }
+input, select, textarea { width: 100%; }
+textarea { resize: vertical; }
+.wide-field { flex-basis: 100%; }
+pre {
+  max-height: 28rem;
+  overflow: auto;
+  margin: 8px 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  background: #fff;
+  font: 13px/1.5 ui-monospace, monospace;
+}
+#logs-output h3 { margin: 12px 0 4px; font-size: 14px; overflow-wrap: anywhere; }
 .table-frame { overflow-x: auto; border-block: 1px solid var(--line); background: #fff; }
 table { width: 100%; border-collapse: collapse; white-space: nowrap; }
 th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid #e8eee8; }

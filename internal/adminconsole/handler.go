@@ -12,15 +12,17 @@ import (
 	"io/fs"
 	"mime"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 	"unicode/utf8"
 
 	"github.com/olaola-chat/ps-devtools-mcp/internal/adminstore"
+	"github.com/olaola-chat/ps-devtools-mcp/internal/runtimeconfig"
 )
 
 const (
-	maxWriteBody = 4096
+	maxWriteBody = 8192
 )
 
 //go:embed static
@@ -29,6 +31,7 @@ var assets embed.FS
 type Store interface {
 	Current(context.Context) (adminstore.Version, error)
 	Publish(context.Context, string, uint64, int) (adminstore.Version, error)
+	PublishSettings(context.Context, string, uint64, int, json.RawMessage) (adminstore.Version, error)
 	Rollback(context.Context, string, uint64, uint64) (adminstore.Version, error)
 	ListVersions(context.Context, uint64, int) (adminstore.Page[adminstore.Version], error)
 	ListAdminAudit(context.Context, uint64, int) (adminstore.Page[adminstore.AdminAudit], error)
@@ -36,15 +39,18 @@ type Store interface {
 }
 
 type Options struct {
-	Origin       string
-	LocalToken   string
-	Store        Store
-	Runtime      func(context.Context) any
-	FlowHistory  func(context.Context) (any, error)
-	AuditStats   func() any
-	ConfigStatus func() any
-	Supported    bool
-	BaselineRows int
+	Operations           Operations
+	Origin               string
+	LocalToken           string
+	Store                Store
+	Runtime              func(context.Context) any
+	FlowHistory          func(context.Context) (any, error)
+	AuditStats           func() any
+	ConfigStatus         func() any
+	Supported            bool
+	BaselineRows         int
+	QueryRowsUnsupported bool
+	ToolNames            []string
 }
 
 type Handler struct {
@@ -66,6 +72,10 @@ func New(opts Options) (*Handler, error) {
 	if err := adminstore.ValidateRows(opts.BaselineRows); err != nil {
 		return nil, fmt.Errorf("admin baseline rows must be between 1 and %d", adminstore.MaxQueryRows)
 	}
+	opts.ToolNames = slices.DeleteFunc(append([]string{}, opts.ToolNames...), func(name string) bool {
+		return name == "get_mcp_info"
+	})
+	slices.Sort(opts.ToolNames)
 	h := &Handler{opts: opts, routes: http.NewServeMux()}
 	if _, err := rand.Read(h.csrfSecret[:]); err != nil {
 		return nil, err
@@ -83,6 +93,14 @@ func New(opts Options) (*Handler, error) {
 	h.routes.HandleFunc("GET /api/config/versions", h.versions)
 	h.routes.HandleFunc("GET /api/config/audit", h.adminAudit)
 	h.routes.HandleFunc("GET /api/calls", h.calls)
+	h.routes.HandleFunc("GET /api/calls/stats", h.callStats)
+	h.routes.HandleFunc("GET /api/services/status", h.serviceStatus)
+	h.routes.HandleFunc("GET /api/logs/sources", h.logSources)
+	h.routes.HandleFunc("GET /api/logs/tail", h.logTail)
+	h.routes.HandleFunc("GET /api/ops/flow/services", h.flowServices)
+	h.routes.HandleFunc("GET /api/ops/flow/plan", h.flowPlan)
+	h.routes.HandleFunc("GET /api/ops/audit", h.opsAudit)
+	h.routes.HandleFunc("GET /api/health/modules", h.moduleHealth)
 	return h, nil
 }
 
@@ -102,7 +120,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, "access_denied")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	timeout := 5 * time.Second
+	if r.Method == http.MethodPost {
+		switch r.URL.Path {
+		case "/api/ops/flow/start":
+			timeout = 15 * time.Second
+		case "/api/ops/processes/restart":
+			timeout = 45 * time.Second
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	r = r.WithContext(ctx)
 	switch {
@@ -116,7 +143,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusForbidden, "write_forbidden")
 			return
 		}
-		h.write(w, r, user)
+		switch r.URL.Path {
+		case "/api/ops/flow/start":
+			h.runOperation(w, r, user, true)
+		case "/api/ops/processes/restart":
+			h.runOperation(w, r, user, false)
+		default:
+			h.write(w, r, user)
+		}
 	default:
 		h.routes.ServeHTTP(w, r)
 	}
@@ -130,16 +164,23 @@ func (h *Handler) sessionCSRF(user identity) string {
 }
 
 type configCurrent struct {
-	Supported    bool                `json:"supported"`
-	BaselineRows int                 `json:"baseline_rows"`
-	Published    *adminstore.Version `json:"published"`
-	PublishState string              `json:"publish_state"`
-	Effective    any                 `json:"effective"`
+	Supported          bool                   `json:"supported"`
+	BaselineRows       int                    `json:"baseline_rows"`
+	Published          *adminstore.Version    `json:"published"`
+	PublishState       string                 `json:"publish_state"`
+	Effective          any                    `json:"effective"`
+	Settings           runtimeconfig.Settings `json:"settings"`
+	BaselineSettings   runtimeconfig.Settings `json:"baseline_settings"`
+	DisableableTools   []string               `json:"disableable_tools"`
+	QueryRowsSupported bool                   `json:"query_rows_supported"`
 }
 
 func (h *Handler) config(ctx context.Context) configCurrent {
 	settings := configCurrent{
 		Supported: h.opts.Supported, BaselineRows: h.opts.BaselineRows, PublishState: "unavailable",
+		Settings: runtimeconfig.BaselineSettings(), BaselineSettings: runtimeconfig.BaselineSettings(),
+		DisableableTools:   h.opts.ToolNames,
+		QueryRowsSupported: h.opts.Supported && !h.opts.QueryRowsUnsupported,
 	}
 	if h.opts.ConfigStatus != nil {
 		settings.Effective = h.opts.ConfigStatus()
@@ -152,7 +193,9 @@ func (h *Handler) config(ctx context.Context) configCurrent {
 			if version.ID == 0 {
 				settings.PublishState = "baseline"
 				settings.Published.MaxRows = h.opts.BaselineRows
+				settings.Published.Settings = settings.BaselineSettings
 			}
+			settings.Settings = settings.Published.Settings
 		}
 	}
 	return settings
@@ -190,7 +233,8 @@ func (h *Handler) overview(w http.ResponseWriter, r *http.Request) {
 }
 
 type rowLimitBody struct {
-	MaxRows int `json:"query_max_rows"`
+	MaxRows  int             `json:"query_max_rows"`
+	Settings json.RawMessage `json:"settings,omitempty"`
 }
 
 type publishBody struct {
@@ -213,11 +257,19 @@ func (h *Handler) write(w http.ResponseWriter, r *http.Request, user identity) {
 		if !readBody(w, r, &input) {
 			return
 		}
-		if !h.validRows(input.MaxRows) {
+		settings, err := runtimeconfig.ParseSettings(input.Settings, h.opts.ToolNames)
+		if !h.validRows(input.MaxRows) || err != nil {
 			writeError(w, http.StatusBadRequest, "invalid_input")
 			return
 		}
-		writeJSON(w, http.StatusOK, input)
+		if len(input.Settings) == 0 {
+			writeJSON(w, http.StatusOK, input)
+		} else {
+			writeJSON(w, http.StatusOK, struct {
+				MaxRows  int                    `json:"query_max_rows"`
+				Settings runtimeconfig.Settings `json:"settings"`
+			}{input.MaxRows, settings})
+		}
 		return
 	case "/api/config/publish":
 		var input publishBody
@@ -231,7 +283,11 @@ func (h *Handler) write(w http.ResponseWriter, r *http.Request, user identity) {
 		if !h.writable(w) {
 			return
 		}
-		version, err = h.opts.Store.Publish(ctx, user.Actor, *input.BaseVersion, input.MaxRows)
+		if len(input.Settings) == 0 {
+			version, err = h.opts.Store.Publish(ctx, user.Actor, *input.BaseVersion, input.MaxRows)
+		} else {
+			version, err = h.opts.Store.PublishSettings(ctx, user.Actor, *input.BaseVersion, input.MaxRows, input.Settings)
+		}
 	case "/api/config/rollback":
 		var input rollbackBody
 		if !readBody(w, r, &input) {

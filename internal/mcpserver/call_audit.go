@@ -64,37 +64,48 @@ func (r *toolRegistry) callMiddleware(services Services) mcp.Middleware {
 			}
 			if services.Snapshot != nil {
 				snapshot = services.Snapshot()
-				if name == "query_test_db" {
-					ctx = runtimeconfig.Bind(ctx, snapshot)
+				ctx = runtimeconfig.Bind(ctx, snapshot)
+			}
+			typed, registered := r.typedTools[name]
+			disabled := registered && snapshot.IsToolDisabled(name)
+			principal := ""
+			if services.Audit != nil && services.AuditPrincipal != nil {
+				principal = services.AuditPrincipal(ctx)
+			}
+			var result mcp.Result
+			var err error
+			outcome := "success"
+			if disabled {
+				result = &mcp.CallToolResult{
+					IsError: true,
+					Content: []mcp.Content{&mcp.TextContent{Text: "This tool is temporarily unavailable for maintenance."}},
+				}
+				outcome = "disabled"
+			} else {
+				if principal == "" {
+					return next(ctx, method, req)
+				}
+				// The SDK reports typed argument failures via IsError. The typed
+				// adapter clears this flag only when validation reached its handler.
+				state := &callAuditState{invalidArgs: typed}
+				result, err = next(context.WithValue(ctx, callAuditKey{}, state), method, req)
+				switch toolResult, _ := result.(*mcp.CallToolResult); {
+				case err != nil || state.invalidArgs:
+					outcome = "protocol_error"
+				case toolResult != nil && toolResult.IsError:
+					outcome = "tool_error"
 				}
 			}
-			if services.Audit == nil || services.AuditPrincipal == nil {
-				return next(ctx, method, req)
-			}
-			principal := services.AuditPrincipal(ctx)
 			if principal == "" {
-				return next(ctx, method, req)
+				return result, err
 			}
-			registeredName := "unknown"
-			typed, registered := r.typedTools[name]
-			if registered {
-				registeredName = name
-			}
-			// The SDK reports typed argument failures via IsError. The typed
-			// adapter clears this flag only when validation reached its handler.
-			state := &callAuditState{invalidArgs: typed}
-			result, err := next(context.WithValue(ctx, callAuditKey{}, state), method, req)
-			outcome := "success"
-			switch toolResult, _ := result.(*mcp.CallToolResult); {
-			case err != nil || state.invalidArgs:
-				outcome = "protocol_error"
-			case toolResult != nil && toolResult.IsError:
-				outcome = "tool_error"
+			if !registered {
+				name = "unknown"
 			}
 			var id [16]byte
 			rand.Read(id[:])
 			services.Audit.Record(adminstore.Call{
-				RequestID: hex.EncodeToString(id[:]), Tool: registeredName, Actor: safeAuditActor(principal),
+				RequestID: hex.EncodeToString(id[:]), Tool: name, Actor: safeAuditActor(principal),
 				StartedAt: started.UTC(), DurationMS: uint32(min(time.Since(started).Milliseconds(), math.MaxUint32)),
 				Outcome: outcome, ConfigVersion: snapshot.Version,
 			})

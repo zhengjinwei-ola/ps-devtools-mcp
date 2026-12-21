@@ -61,6 +61,7 @@ func TestLocalMySQLAdminStore(t *testing.T) {
 		for _, query := range []string{
 			`DROP TRIGGER IF EXISTS force_admin_audit_failure`,
 			`DELETE FROM ps_devtools_mcp_calls`,
+			`DELETE FROM ps_devtools_ops_audit`,
 			`DELETE FROM ps_devtools_admin_audit`,
 			`UPDATE ps_devtools_config_current SET version_id = NULL WHERE id = 1`,
 			`DELETE FROM ps_devtools_config_versions WHERE rollback_from IS NOT NULL`,
@@ -106,7 +107,7 @@ func TestLocalMySQLAdminStore(t *testing.T) {
 		t.Fatalf("after rollback current=%+v err=%v", current, err)
 	}
 	history, err := store.ListVersions(ctx, 0, 10)
-	if err != nil || len(history.Items) != 1 || history.Items[0].ID != original.ID {
+	if err != nil || len(history.Items) != 2 || history.Items[0].ID != original.ID || history.Items[1].MaxRows != 23 {
 		t.Fatalf("failed publication left a version: %+v err=%v", history, err)
 	}
 	if _, err := root.ExecContext(ctx, `DROP TRIGGER force_admin_audit_failure`); err != nil {
@@ -121,6 +122,43 @@ func TestLocalMySQLAdminStore(t *testing.T) {
 	if err != nil || len(audit.Items) != 2 || audit.Items[0].VersionID != rolledBack.ID ||
 		audit.Items[0].Action != "rollback" || audit.Items[1].VersionID != original.ID || audit.Items[1].Action != "publish" {
 		t.Fatalf("publication audit=%+v err=%v", audit, err)
+	}
+	legacy := history.Items[1]
+	if err := root.QueryRowContext(ctx, `SELECT settings_json IS NULL FROM ps_devtools_config_versions WHERE id = ?`, legacy.ID).Scan(&check); err != nil || check != 1 {
+		t.Fatalf("legacy settings must be SQL NULL: %v", err)
+	}
+	current, err = store.Rollback(ctx, "local-admin", rolledBack.ID, legacy.ID)
+	if err != nil || current.MaxRows != 23 || current.RollbackFrom == nil || *current.RollbackFrom != legacy.ID {
+		t.Fatalf("legacy rollback=%+v err=%v", current, err)
+	}
+	now := time.Now().UTC()
+	for _, outcome := range []string{"success", "disabled"} {
+		if err := store.InsertOpsAudit(ctx, OpsAudit{Actor: "local-admin", Action: "flow_start", Service: "psl-be-room", Targets: []string{"http"}, Outcome: outcome, CreatedAt: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ops, err := store.ListOpsAudit(ctx, 0, 1)
+	if err != nil || len(ops.Items) != 1 || ops.Items[0].Outcome != "disabled" || ops.Next == "" {
+		t.Fatalf("ops audit: %+v err=%v", ops, err)
+	}
+	older, err := store.ListOpsAudit(ctx, ops.Items[0].ID, 1)
+	if err != nil || len(older.Items) != 1 || older.Items[0].Outcome != "success" || older.Next != "" {
+		t.Fatalf("previous ops audit: %+v err=%v", older, err)
+	}
+	for i, outcome := range []string{"success", "disabled", "tool_error"} {
+		if err := store.InsertCall(ctx, Call{RequestID: []string{
+			"00000000000000000000000000000001",
+			"00000000000000000000000000000002",
+			"00000000000000000000000000000003",
+		}[i], Tool: "query_test_db", Actor: "local", Outcome: outcome, StartedAt: now, DurationMS: uint32(10 * (i + 1))}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stats, err := store.CallStats(ctx, now.Add(-time.Second), now.Add(time.Second))
+	if err != nil || stats.Total.Count != 3 || stats.Total.Success != 1 || stats.Total.Outcomes["disabled"] != 1 ||
+		stats.Total.AvgMS != 20 || stats.Total.P95MS == nil || *stats.Total.P95MS != 30 ||
+		len(stats.ByTool) != 1 || len(stats.ByActor) != 1 {
+		t.Fatalf("call stats: %+v err=%v", stats, err)
 	}
 }
 

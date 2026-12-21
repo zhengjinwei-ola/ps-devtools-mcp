@@ -17,8 +17,10 @@
   <main class="frame">
     <nav aria-label="控制台页面">
       <a href="#overview">概览</a>
+      <a href="#services">服务与运维</a>
       <a href="#config">配置</a>
-      <a href="#calls">调用记录</a>
+      <a href="#calls">调用观测</a>
+      <a href="#health">系统自检</a>
     </nav>
     <section id="overview" hidden>
       <div class="section-heading"><h1>运行概览</h1><button id="overview-refresh">刷新</button></div>
@@ -31,12 +33,55 @@
       <p class="notice">“已受理”仅表示 Flow 接受了触发请求。</p>
       <div id="flow-history" class="table-frame"></div>
     </section>
+    <section id="services" hidden>
+      <div class="section-heading"><h1>服务与运维</h1><button id="services-refresh">刷新</button></div>
+      <div id="service-status" class="table-frame"></div>
+      <h2>运行时版本</h2>
+      <div id="service-runtime" class="table-frame"></div>
+      <h2>进程日志</h2>
+      <form id="logs-filter">
+        <label>日志目标<select name="target" id="log-target" required></select></label>
+        <label>尾读行数<input name="lines" type="number" min="10" max="200" value="100" required></label>
+        <button type="submit">读取</button>
+      </form>
+      <p id="logs-status" role="status"></p>
+      <div id="logs-output"></div>
+      <h2>Flow 发布</h2>
+      <form id="flow-form">
+        <label>服务<select name="service" id="flow-service" required></select></label>
+        <label>进程选择器（逗号分隔）<input name="processes"></label>
+        <button type="submit">预演</button>
+        <button id="flow-start" type="button" class="primary" hidden disabled>触发 Flow</button>
+      </form>
+      <pre id="flow-plan" hidden></pre>
+      <p id="flow-status" role="status"></p>
+      <div id="restart-panel" hidden>
+        <h2>重启业务进程</h2>
+        <form id="restart-form">
+          <label>服务<select name="service" id="restart-service" required></select></label>
+          <label>进程<select name="processes" id="restart-targets" multiple size="4" required></select></label>
+          <button id="restart-submit" type="submit" class="primary">重启</button>
+        </form>
+        <p id="restart-status" role="status"></p>
+      </div>
+      <h2>运维审计</h2>
+      <div id="ops-audit" class="table-frame"></div>
+      <button id="ops-audit-next" hidden>更早操作</button>
+    </section>
     <section id="config" hidden>
       <div class="section-heading"><h1>配置管理</h1><button id="config-refresh">刷新</button></div>
       <dl id="config-state" class="metrics"></dl>
       <p id="config-unavailable" class="notice" hidden></p>
       <form id="publish" hidden>
         <label>直连 MySQL 返回行数上限<input name="maxRows" type="number" min="1" step="1" required></label>
+        <label>Redis 返回条目上限<input name="redisMaxItems" type="number" min="1" max="500" required></label>
+        <label>只读 API 超时（秒）<input name="apiTimeout" type="number" min="1" max="12" required></label>
+        <label>只读 API 响应上限（KB）<input name="apiMaxKB" type="number" min="16" max="2048" required></label>
+        <label>停用工具<select name="disabledTools" multiple size="5"></select></label>
+        <label class="wide-field">TestBot 号段（JSON）
+          <textarea name="testbotRanges" rows="3" spellcheck="false" aria-describedby="ranges-note"></textarea>
+          <span id="ranges-note">null 使用启动号段，[] 停用预留号段。</span>
+        </label>
         <button id="validate" type="button">校验</button>
         <button type="submit" class="primary">发布</button>
       </form>
@@ -49,7 +94,20 @@
       <button id="admin-audit-next" hidden>更早操作</button>
     </section>
     <section id="calls" hidden>
-      <div class="section-heading"><h1>调用记录</h1></div>
+      <div class="section-heading"><h1>调用观测</h1></div>
+      <form id="stats-filter">
+        <label>统计窗口<select name="window">
+          <option value="1">最近 1 小时</option><option value="24" selected>最近 24 小时</option>
+          <option value="168">最近 7 天</option><option value="720">最近 30 天</option>
+        </select></label>
+        <button type="submit">刷新统计</button>
+      </form>
+      <dl id="calls-totals" class="metrics"></dl>
+      <h2>按工具</h2>
+      <div id="calls-by-tool" class="table-frame"></div>
+      <h2>按调用身份</h2>
+      <div id="calls-by-actor" class="table-frame"></div>
+      <h2>调用明细</h2>
       <form id="calls-filter">
         <label>起始时间（本地）<input name="from" type="datetime-local"></label>
         <label>截止时间（本地）<input name="to" type="datetime-local"></label>
@@ -60,6 +118,7 @@
           <option value="success">成功</option>
           <option value="tool_error">工具错误</option>
           <option value="protocol_error">协议或参数错误</option>
+          <option value="disabled">维护停用</option>
         </select></label>
         <button type="submit" class="primary">筛选</button>
       </form>
@@ -67,6 +126,10 @@
       <p id="calls-status" role="status"></p>
       <div id="calls-list" class="table-frame"></div>
       <button id="calls-next" hidden>更早记录</button>
+    </section>
+    <section id="health" hidden>
+      <div class="section-heading"><h1>系统自检</h1><button id="health-refresh">重新检测</button></div>
+      <div id="health-modules" class="table-frame"></div>
     </section>
     <p id="page-error" role="alert"></p>
   </main>

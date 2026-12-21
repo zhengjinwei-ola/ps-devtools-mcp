@@ -374,6 +374,11 @@ func validateProcessAction(input ProcessActionInput) error {
 	return validateDeployment(DeploymentInput{Service: input.Service, Processes: input.Processes})
 }
 
+// ValidateProcessAction checks the same allowlist used by Status and Restart.
+func ValidateProcessAction(input ProcessActionInput) error {
+	return validateProcessAction(input)
+}
+
 func parseProcessStatuses(output string) []ProcessStatus {
 	var statuses []ProcessStatus
 	for _, line := range nonEmptyLines(output) {

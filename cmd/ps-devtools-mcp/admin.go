@@ -40,9 +40,9 @@ func serveHTTP(config appconfig.Config, services mcpserver.Services, history *te
 	}
 	defer db.Close()
 	store := adminstore.New(db)
-	state := runtimeconfig.New(config.DirectDBEnabled(), func(ctx context.Context) (runtimeconfig.Snapshot, error) {
+	state := runtimeconfig.New(true, func(ctx context.Context) (runtimeconfig.Snapshot, error) {
 		version, err := store.Current(ctx)
-		return runtimeconfig.Snapshot{Version: version.ID, MaxRows: version.MaxRows}, err
+		return runtimeconfig.Snapshot{Version: version.ID, MaxRows: version.MaxRows, Settings: version.Settings}, err
 	})
 	audit := adminaudit.New(store, logger)
 	defer func() {
@@ -55,10 +55,14 @@ func serveHTTP(config appconfig.Config, services mcpserver.Services, history *te
 	services.Audit = audit
 	services.AuditPrincipal = httptransport.Principal
 	services.Snapshot = func() runtimeconfig.Snapshot { return state.Status().Snapshot }
+	server, toolNames := mcpserver.NewWithToolNames(services)
+	store = adminstore.New(db, toolNames...)
 	handler, err := adminconsole.New(adminconsole.Options{
+		Operations: adminOperations(config, services, db, logger),
 		Origin:     settings.Origin,
 		LocalToken: settings.LocalToken,
-		Store:      store, Supported: config.DirectDBEnabled(), BaselineRows: runtimeconfig.MaxRows,
+		Store:      store, Supported: true, BaselineRows: runtimeconfig.MaxRows,
+		QueryRowsUnsupported: !config.DirectDBEnabled(), ToolNames: toolNames,
 		Runtime: func(ctx context.Context) any {
 			info, _ := services.MCPInfo.Get(ctx, mcpinfo.Input{})
 			return info
@@ -77,7 +81,7 @@ func serveHTTP(config appconfig.Config, services mcpserver.Services, history *te
 	defer listener.Close()
 	admin := &http.Server{
 		Handler: handler, ConnContext: adminconsole.UnixConnContext,
-		ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 8 * time.Second,
+		ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 60 * time.Second,
 		IdleTimeout: 30 * time.Second,
 	}
 	adminDone := make(chan error, 1)
@@ -102,7 +106,7 @@ func serveHTTP(config appconfig.Config, services mcpserver.Services, history *te
 			_ = admin.Close()
 		}
 	}()
-	return runHTTP(ctx, config, mcpserver.New(services), logger)
+	return runHTTP(ctx, config, server, logger)
 }
 
 func pollConfig(ctx context.Context, state *runtimeconfig.State) {

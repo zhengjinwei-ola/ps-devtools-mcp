@@ -38,6 +38,11 @@ mysql_migrator() {
 }
 mysql_migrator < migrations/001_init_ps_devtools.sql
 mysql_migrator < migrations/001_init_ps_devtools.sql
+mysql_migrator config <<'SQL'
+INSERT INTO ps_devtools_config_versions (query_max_rows, created_at)
+VALUES (23, UTC_TIMESTAMP(6));
+SQL
+mysql_migrator < migrations/002_extend_config_ps_devtools.sql
 mysql_root <<'SQL'
 CREATE DATABASE ps_devtools_local_fixture;
 CREATE TABLE ps_devtools_local_fixture.marker (id INT PRIMARY KEY);
@@ -53,6 +58,7 @@ CREATE USER 'ps_devtools_app'@'%' IDENTIFIED BY 'fixture-app';
 GRANT SELECT, INSERT ON config.ps_devtools_config_versions TO 'ps_devtools_app'@'%';
 GRANT SELECT, UPDATE (version_id) ON config.ps_devtools_config_current TO 'ps_devtools_app'@'%';
 GRANT SELECT, INSERT ON config.ps_devtools_admin_audit TO 'ps_devtools_app'@'%';
+GRANT SELECT, INSERT ON config.ps_devtools_ops_audit TO 'ps_devtools_app'@'%';
 GRANT SELECT, INSERT, DELETE ON config.ps_devtools_mcp_calls TO 'ps_devtools_app'@'%';
 SQL
 binding=$(docker_local port "$container" 3306/tcp)
@@ -62,6 +68,10 @@ export PS_DEVTOOLS_LOCAL_MYSQL_ROOT_DSN="root:fixture-root@tcp($binding)/config?
 export GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local
 go_bin=${PS_DEVTOOLS_LOCAL_GO:-go}
 "$go_bin" test -mod=readonly -count=1 -v ./internal/adminstore -run '^TestLocalMySQLAdminStore$'
+"$go_bin" test -mod=readonly -count=1 -v ./internal/adminconsole -run '^TestAdminOperations$'
+"$go_bin" test -mod=readonly -count=1 -v \
+  ./internal/testredis ./internal/redisinspect ./internal/testapi ./internal/testbot \
+  -run 'Test(ServiceApplies|InspectApplies|RunEnrollmentUsesRuntime|CandidatePreflightUsesRuntime)'
 "$go_bin" build -mod=readonly -o "$work/server" ./cmd/ps-devtools-mcp
 PS_DEVTOOLS_LOCAL_BINARY="$work/server" "$go_bin" test -mod=readonly -count=1 -v \
   ./cmd/ps-devtools-mcp -run '^TestLocalAdminMCP$'

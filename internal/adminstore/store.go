@@ -3,11 +3,14 @@ package adminstore
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
 	"time"
 	"unicode/utf8"
+
+	"github.com/olaola-chat/ps-devtools-mcp/internal/runtimeconfig"
 )
 
 const (
@@ -24,18 +27,20 @@ var (
 )
 
 type Store struct {
-	db *sql.DB
+	db        *sql.DB
+	toolNames []string
 }
 
-func New(db *sql.DB) *Store {
-	return &Store{db: db}
+func New(db *sql.DB, toolNames ...string) *Store {
+	return &Store{db: db, toolNames: append([]string(nil), toolNames...)}
 }
 
 type Version struct {
-	ID           uint64    `json:"id"`
-	MaxRows      int       `json:"max_rows"`
-	RollbackFrom *uint64   `json:"rollback_from"`
-	CreatedAt    time.Time `json:"created_at"`
+	ID           uint64                 `json:"id"`
+	MaxRows      int                    `json:"max_rows"`
+	Settings     runtimeconfig.Settings `json:"settings"`
+	RollbackFrom *uint64                `json:"rollback_from"`
+	CreatedAt    time.Time              `json:"created_at"`
 }
 
 type AdminAudit struct {
@@ -57,10 +62,11 @@ func (s *Store) Current(ctx context.Context) (Version, error) {
 	var rows sql.NullInt64
 	var source *uint64
 	var created sql.NullTime
+	var raw []byte
 	err := s.db.QueryRowContext(ctx, `
-		SELECT c.version_id, v.query_max_rows, v.rollback_from, v.created_at
+		SELECT c.version_id, v.query_max_rows, v.rollback_from, v.created_at, v.settings_json
 		FROM ps_devtools_config_current c LEFT JOIN ps_devtools_config_versions v ON v.id = c.version_id
-		WHERE c.id = 1`).Scan(&id, &rows, &source, &created)
+		WHERE c.id = 1`).Scan(&id, &rows, &source, &created, &raw)
 	if err != nil {
 		return Version{}, fmt.Errorf("read published configuration: %w", err)
 	}
@@ -70,7 +76,8 @@ func (s *Store) Current(ctx context.Context) (Version, error) {
 	if !rows.Valid || !created.Valid {
 		return Version{}, errors.New("published configuration is incomplete")
 	}
-	return Version{ID: id.V, MaxRows: int(rows.Int64), RollbackFrom: source, CreatedAt: created.Time.UTC()}, nil
+	settings, err := runtimeconfig.ParseSettings(raw, s.toolNames)
+	return Version{ID: id.V, MaxRows: int(rows.Int64), Settings: settings, RollbackFrom: source, CreatedAt: created.Time.UTC()}, err
 }
 
 func ValidateRows(maxRows int) error {
@@ -81,20 +88,28 @@ func ValidateRows(maxRows int) error {
 }
 
 func (s *Store) Publish(ctx context.Context, actor string, base uint64, maxRows int) (Version, error) {
+	return s.PublishSettings(ctx, actor, base, maxRows, nil)
+}
+
+func (s *Store) PublishSettings(ctx context.Context, actor string, base uint64, maxRows int, raw json.RawMessage) (Version, error) {
 	if err := ValidateRows(maxRows); err != nil {
 		return Version{}, err
 	}
-	return s.publish(ctx, actor, base, maxRows, 0)
+	settings, err := runtimeconfig.ParseSettings(raw, s.toolNames)
+	if err != nil {
+		return Version{}, ErrInvalid
+	}
+	return s.publish(ctx, actor, base, maxRows, 0, settings, len(raw) == 0)
 }
 
 func (s *Store) Rollback(ctx context.Context, actor string, base, source uint64) (Version, error) {
 	if source == 0 {
 		return Version{}, ErrInvalid
 	}
-	return s.publish(ctx, actor, base, 0, source)
+	return s.publish(ctx, actor, base, 0, source, runtimeconfig.Settings{}, false)
 }
 
-func (s *Store) publish(ctx context.Context, actor string, base uint64, maxRows int, source uint64) (Version, error) {
+func (s *Store) publish(ctx context.Context, actor string, base uint64, maxRows int, source uint64, settings runtimeconfig.Settings, inheritSettings bool) (Version, error) {
 	if actor == "" || !utf8.ValidString(actor) || utf8.RuneCountInString(actor) > 128 {
 		return Version{}, ErrInvalid
 	}
@@ -115,24 +130,43 @@ func (s *Store) publish(ctx context.Context, actor string, base uint64, maxRows 
 	}
 
 	action := "publish"
-	version := Version{MaxRows: maxRows, CreatedAt: time.Now().UTC().Truncate(time.Microsecond)}
+	version := Version{MaxRows: maxRows, Settings: settings, CreatedAt: time.Now().UTC().Truncate(time.Microsecond)}
+	readID := source
 	if source != 0 {
 		action = "rollback"
 		version.RollbackFrom = &source
-		err = tx.QueryRowContext(ctx, `SELECT query_max_rows FROM ps_devtools_config_versions WHERE id = ?`, source).Scan(&version.MaxRows)
+	} else if inheritSettings {
+		// Keep explicit v2 settings when a v1 client publishes just a row limit.
+		readID = current.V
+	}
+	if readID != 0 {
+		var rows int
+		var raw []byte
+		err = tx.QueryRowContext(ctx, `SELECT query_max_rows, settings_json FROM ps_devtools_config_versions WHERE id = ?`, readID).Scan(&rows, &raw)
 		if errors.Is(err, sql.ErrNoRows) {
 			return Version{}, ErrNotFound
 		}
 		if err != nil {
-			return Version{}, fmt.Errorf("read rollback configuration: %w", err)
+			return Version{}, fmt.Errorf("read source configuration: %w", err)
 		}
-		if err := ValidateRows(version.MaxRows); err != nil {
-			return Version{}, err
+		if source != 0 {
+			version.MaxRows = rows
+			if err := ValidateRows(rows); err != nil {
+				return Version{}, err
+			}
+		}
+		version.Settings, err = runtimeconfig.ParseSettings(raw, s.toolNames)
+		if err != nil {
+			return Version{}, ErrInvalid
 		}
 	}
+	encodedSettings, err := json.Marshal(version.Settings)
+	if err != nil {
+		return Version{}, fmt.Errorf("encode configuration settings: %w", err)
+	}
 	result, err := tx.ExecContext(ctx, `
-		INSERT INTO ps_devtools_config_versions (query_max_rows, rollback_from, created_at) VALUES (?, ?, ?)`,
-		version.MaxRows, nullableID(source), version.CreatedAt)
+		INSERT INTO ps_devtools_config_versions (query_max_rows, settings_json, rollback_from, created_at) VALUES (?, ?, ?, ?)`,
+		version.MaxRows, encodedSettings, nullableID(source), version.CreatedAt)
 	if err != nil {
 		return Version{}, fmt.Errorf("insert configuration version: %w", err)
 	}
@@ -180,10 +214,14 @@ func pageSize(limit int) int {
 }
 
 func (s *Store) ListVersions(ctx context.Context, before uint64, limit int) (Page[Version], error) {
-	const query = `SELECT id, query_max_rows, rollback_from, created_at FROM ps_devtools_config_versions`
+	const query = `SELECT id, query_max_rows, rollback_from, created_at, settings_json FROM ps_devtools_config_versions`
 	return listByID(ctx, s.db, query, before, limit, func(rows *sql.Rows) (Version, uint64, error) {
 		var item Version
-		err := rows.Scan(&item.ID, &item.MaxRows, &item.RollbackFrom, &item.CreatedAt)
+		var raw []byte
+		err := rows.Scan(&item.ID, &item.MaxRows, &item.RollbackFrom, &item.CreatedAt, &raw)
+		if err == nil {
+			item.Settings, err = runtimeconfig.ParseSettings(raw, s.toolNames)
+		}
 		return item, item.ID, err
 	})
 }
