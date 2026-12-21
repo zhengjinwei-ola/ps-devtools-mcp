@@ -116,7 +116,7 @@ function auditMetrics(id, stats) {
 }
 
 async function loadOverview() {
-  const overview = await api("/api/overview");
+  const overview = await api("api/overview");
   const runtime = overview.runtime || {};
   metrics("runtime", [
     ["MCP 版本", runtime.version], ["构建版本", runtime.revision], ["传输方式", runtime.transport],
@@ -135,7 +135,7 @@ function canWrite() {
 }
 
 async function loadCurrent() {
-  config = await api("/api/config/current");
+  config = await api("api/config/current");
   configMetrics("config-state", config);
   const form = get("publish");
   form.hidden = !canWrite();
@@ -147,13 +147,13 @@ async function loadCurrent() {
 }
 
 async function loadPage(buttonId, path, cursor, render) {
-  const url = new URL(path, location.origin);
+  const url = new URL(path, location.href);
   if (cursor) url.searchParams.set("cursor", cursor);
   const button = get(buttonId);
   button.hidden = true;
   let page;
   try {
-    page = await api(url.pathname + url.search);
+    page = await api(url);
   } catch (error) {
     render([], error.message);
     return;
@@ -164,7 +164,7 @@ async function loadPage(buttonId, path, cursor, render) {
 }
 
 function loadVersions() {
-  return loadPage("versions-next", "/api/config/versions", "", (items, empty) => {
+  return loadPage("versions-next", "api/config/versions", "", (items, empty) => {
     const columns = ["版本", "行数上限", "回滚来源", "创建时间"];
     if (canWrite()) columns.push("操作");
     table("versions", columns, items.map((item) => {
@@ -180,7 +180,7 @@ function loadVersions() {
 }
 
 function loadAdminAudit() {
-  return loadPage("admin-audit-next", "/api/config/audit", "", (items, empty) => {
+  return loadPage("admin-audit-next", "api/config/audit", "", (items, empty) => {
     table("admin-audit", ["时间", "操作人", "操作", "基准版本", "结果版本"], items.map((item) =>
       [formatDate(item.created_at), item.actor, labels[item.action] || item.action,
         version(item.previous_version ?? 0), version(item.version_id)]), empty);
@@ -199,7 +199,7 @@ async function changeConfig(action, body) {
   updating = true;
   message.textContent = "正在提交…";
   try {
-    const result = await api(`/api/config/${action}`, {base_version: base, ...body});
+    const result = await api(`api/config/${action}`, {base_version: base, ...body});
     message.textContent = `版本 ${result.id} 已发布，等待进程同步。`;
     await loadConfig();
   } catch (error) {
@@ -221,7 +221,7 @@ async function changeConfig(action, body) {
 function loadCalls() {
   const suffix = callsQuery.size ? "?" + callsQuery.toString() : "";
   get("calls-status").textContent = "";
-  return loadPage("calls-next", "/api/calls" + suffix, "", (items, empty) => {
+  return loadPage("calls-next", "api/calls" + suffix, "", (items, empty) => {
     table("calls-list", ["时间", "请求标识", "工具", "身份", "耗时（ms）", "结果", "配置版本"],
       items.map((item) => [formatDate(item.started_at), item.request_id, item.tool,
         item.actor, item.duration_ms, labels[item.outcome] || item.outcome, item.config_version || "—"]), empty);
@@ -261,7 +261,7 @@ get("validate").onclick = async () => {
   if (!field.reportValidity()) return;
   const message = get("config-message");
   try {
-    await api("/api/config/validate", {query_max_rows: field.valueAsNumber});
+    await api("api/config/validate", {query_max_rows: field.valueAsNumber});
     message.textContent = "校验通过。";
   } catch (error) {
     message.textContent = error.message;
@@ -277,7 +277,7 @@ get("calls-filter").onsubmit = (event) => {
 };
 
 viewAction(async () => {
-  session = await api("/api/session");
+  session = await api("api/session");
   get("session").textContent = `${session.actor} · ${session.role === "admin" ? "管理员" : "查看者"}`;
   window.addEventListener("hashchange", showView);
   await showView();

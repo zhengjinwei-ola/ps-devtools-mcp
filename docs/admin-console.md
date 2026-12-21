@@ -31,6 +31,12 @@ test ! -e configs/admin-console.json && test ! -L configs/admin-console.json &&
 
 旧变量模式下的本地替身可使用至少 16 字节假值 `PS_DEVTOOLS_ADMIN_LOCAL_TOKEN`，只允许回环 Origin；私有文件模式不接受该字段或变量。隔离联调直接通过 socket 模拟认证代理断言，不代表真实代理已接入。
 
+### 挂载子路径
+
+页面可挂在站点根目录，也可挂在 `https://dev.partystar.cloud/ps-devtools/admin/` 这样的子路径。子路径入口必须带末尾 `/`；将不带 `/` 的入口重定向到带 `/` 的版本。管理认证代理转发至 Unix socket 时，只剥掉 `/ps-devtools/admin` 前缀并保留查询参数，例如将 `/ps-devtools/admin/api/calls?tool=query_test_db` 转成 `/api/calls?tool=query_test_db`。不要代理站点根路径的 `/api/` 或改动 `/ps-devtools/mcp`。
+
+同域挂载不等于隔离。所有后台资源和 API 仍需通过管理认证代理，只有该代理（以及服务自身）应有 socket 访问权。对 ps-dev 同域部署，`origin` 为 `https://dev.partystar.cloud`，不含路径；代理应保留真实浏览器 `Origin`。在接入真实会话校验和角色映射前，不开放后台路由。
+
 ## 运行与故障
 
 运行态每两秒读取发布版本。启动基线为 500 行，刷新失败保留此前有效版本。仅直连 MySQL 的 `query_test_db` 消费快照，HTTP 查询后端显示不支持。发布返回 `commit_unknown_read_current` 时先读当前版本和操作审计，再决定是否重试。
@@ -38,6 +44,8 @@ test ! -e configs/admin-console.json && test ! -L configs/admin-console.json &&
 调用审计按进程统计丢弃和写入失败。仅记录 HTTP 已鉴权且进入 SDK 工具分发的调用。共享 MCP token 记录的是配置名。调用记录默认显示最近 24 小时，保留清理以 30 天为阈值并分批执行。计数随进程重启归零。部署概览的 Flow 已受理状态只表示触发请求已受理。
 
 ## 隔离验收
+
+`node --test scripts/test-admin-paths.cjs` 校验根路径和子路径下的静态资源、API、分页及写请求路径，无需额外 npm 依赖。
 
 `bash scripts/test-admin-local.sh` 使用本机 Unix Docker socket 和已经存在的 `mysql:8.0` 镜像，以临时容器执行迁移，并使用一次性 MySQL 数据和回环端口。要求本地 Go 1.25+ 及已缓存的模块。若 Go 前置命令为旧版本，可将 `PS_DEVTOOLS_LOCAL_GO` 指向已安装的 Go 1.25+ 二进制，并使用与它匹配的 `GOROOT` 或取消旧 `GOROOT`。
 
