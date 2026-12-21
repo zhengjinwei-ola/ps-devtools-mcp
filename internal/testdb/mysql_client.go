@@ -12,10 +12,11 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
+	"github.com/olaola-chat/ps-devtools-mcp/internal/runtimeconfig"
 )
 
 const (
-	defaultMaxRows       = 500
+	defaultMaxRows       = runtimeconfig.MaxRows
 	defaultMaxResultBody = 2 << 20
 )
 
@@ -147,6 +148,10 @@ func validateMySQLConfig(config MySQLConfig) error {
 }
 
 func (c *MySQLClient) Query(ctx context.Context, input QueryInput) (QueryOutput, error) {
+	maxRows := c.maxRows
+	if snapshot := runtimeconfig.FromContext(ctx); snapshot.MaxRows > 0 && snapshot.MaxRows < maxRows {
+		maxRows = snapshot.MaxRows
+	}
 	if err := ValidateReadOnlySQL(input.Statement); err != nil {
 		return QueryOutput{}, fmt.Errorf("validate direct sql: %w", err)
 	}
@@ -182,8 +187,8 @@ func (c *MySQLClient) Query(ctx context.Context, input QueryInput) (QueryOutput,
 	}
 	result := directResult{Columns: columns, Rows: make([][]any, 0)}
 	for rows.Next() {
-		if len(result.Rows) >= c.maxRows {
-			return QueryOutput{}, fmt.Errorf("query result exceeds %d rows; narrow the query", c.maxRows)
+		if len(result.Rows) >= maxRows {
+			return QueryOutput{}, fmt.Errorf("query result exceeds %d rows; narrow the query", maxRows)
 		}
 		values := make([]any, len(columns))
 		destinations := make([]any, len(columns))

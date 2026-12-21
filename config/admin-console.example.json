@@ -1,0 +1,5 @@
+{
+  "socket": "/run/ps-devtools-admin/admin.sock",
+  "origin": "https://devtools-admin.example.invalid",
+  "mysql_dsn": "ps_devtools_app:example-only@tcp(mysql.example.invalid:3306)/config?tls=true"
+}

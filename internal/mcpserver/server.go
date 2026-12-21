@@ -6,9 +6,11 @@ import (
 	"errors"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/olaola-chat/ps-devtools-mcp/internal/adminaudit"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/mcpinfo"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/processlogs"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/redisinspect"
+	"github.com/olaola-chat/ps-devtools-mcp/internal/runtimeconfig"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/testapi"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/testbot"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/testdb"
@@ -78,6 +80,10 @@ type processLogService interface {
 }
 
 type Services struct {
+	Audit          *adminaudit.Queue
+	AuditPrincipal func(context.Context) string
+	Snapshot       func() runtimeconfig.Snapshot
+
 	TestBotRun       *testbot.Run
 	TestBotMobileRun *testbot.MobileRun
 	TestBotPreflight *testbot.DevPreflight
@@ -98,7 +104,10 @@ type Services struct {
 }
 
 func New(services Services) *mcp.Server {
-	server := mcp.NewServer(&mcp.Implementation{Name: Name, Version: Version}, nil)
+	server := &toolRegistry{
+		Server:     mcp.NewServer(&mcp.Implementation{Name: Name, Version: Version}, nil),
+		typedTools: make(map[string]bool),
+	}
 	if services.TestBotRun != nil && services.TestBotPrincipal != nil {
 		addRunTools(server, services.TestBotRun, services.TestBotPrincipal)
 	}
@@ -108,7 +117,7 @@ func New(services Services) *mcp.Server {
 	if services.TestBotPreflight != nil && services.TestBotPrincipal != nil {
 		addCandidatePreflightTool(server, services.TestBotPreflight, services.TestBotPrincipal)
 	}
-	mcp.AddTool(server, &mcp.Tool{
+	addTool(server, &mcp.Tool{
 		Name: "query_test_db",
 		Description: "Run one bounded read-only SQL query against the approved PSL test xianshi (engine 1) " +
 			"or config (engine 3) database. SELECT and WITH queries must include LIMIT.",
@@ -116,7 +125,7 @@ func New(services Services) *mcp.Server {
 		output, err := services.DB.Query(ctx, input)
 		return nil, output, err
 	})
-	mcp.AddTool(server, &mcp.Tool{
+	addTool(server, &mcp.Tool{
 		Name: "exec_test_db_ddl",
 		Description: "Execute ONE restricted DDL statement on the PSL test xianshi (engine 1) database only. " +
 			"Only CREATE TABLE [IF NOT EXISTS] and ALTER TABLE ... ADD [COLUMN] are allowed; " +
@@ -129,48 +138,48 @@ func New(services Services) *mcp.Server {
 		Name: "start_test_deployment", Description: "Trigger a configured PSL 004 Flow pipeline once. Triggered means accepted, not deployed. The deployment ID identifies only the local trigger record. Check the target pipeline in Flow before retrying an unknown result.",
 		OutputSchema: json.RawMessage(`{"type":"object","required":["deployment_id","status"],"properties":{"deployment_id":{"type":"string"},"status":{"type":"string","enum":["triggered","rejected","unknown"]},"message":{"type":"string"}}}`),
 	}, services.TestFlow.Start)
-	mcp.AddTool(server, &mcp.Tool{
+	addTool(server, &mcp.Tool{
 		Name: "get_test_deployment_status", Description: "Read a local Flow trigger record or legacy deployment history. Flow run status is available only in the target pipeline's run history.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input testdeploy.DeploymentIDInput) (*mcp.CallToolResult, testdeploy.DeploymentStatusOutput, error) {
 		output, err := services.TestDeployJobs.Get(ctx, input)
 		return nil, output, err
 	})
-	mcp.AddTool(server, &mcp.Tool{
+	addTool(server, &mcp.Tool{
 		Name: "get_test_deployment_logs", Description: "Read local Flow trigger summaries or legacy deployment logs. For Flow build and deployment logs, open the target pipeline's run history.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input testdeploy.DeploymentIDInput) (*mcp.CallToolResult, testdeploy.DeploymentLogsOutput, error) {
 		output, err := services.TestDeployJobs.Logs(ctx, input)
 		return nil, output, err
 	})
-	mcp.AddTool(server, &mcp.Tool{
+	addTool(server, &mcp.Tool{
 		Name: "get_recent_deployments", Description: "List recent local Flow trigger summaries and legacy PSL 004 deployment history, newest first.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input testdeploy.RecentDeploymentsInput) (*mcp.CallToolResult, testdeploy.RecentDeploymentsOutput, error) {
 		output, err := services.TestDeployJobs.Recent(ctx, input)
 		return nil, output, err
 	})
-	mcp.AddTool(server, &mcp.Tool{
+	addTool(server, &mcp.Tool{
 		Name: "cancel_test_deployment", Description: "Retired: cancel a run from the target pipeline in Flow instead.",
 	}, func(context.Context, *mcp.CallToolRequest, testdeploy.DeploymentIDInput) (*mcp.CallToolResult, testdeploy.CancelDeploymentOutput, error) {
 		return nil, testdeploy.CancelDeploymentOutput{}, errors.New("MCP deployment cancellation is retired; check and cancel the corresponding run in Flow")
 	})
-	mcp.AddTool(server, &mcp.Tool{
+	addTool(server, &mcp.Tool{
 		Name: "get_test_process_status", Description: "Get structured Supervisor state and PID for allowlisted PSL 004 processes.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input testdeploy.ProcessActionInput) (*mcp.CallToolResult, testdeploy.ProcessStatusOutput, error) {
 		output, err := services.TestDeploy.Status(ctx, input)
 		return nil, output, err
 	})
-	mcp.AddTool(server, &mcp.Tool{
+	addTool(server, &mcp.Tool{
 		Name: "restart_test_process", Description: "Restart allowlisted PSL 004 Supervisor processes with bounded retry and health verification, without rebuilding.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input testdeploy.ProcessActionInput) (*mcp.CallToolResult, testdeploy.RestartProcessesOutput, error) {
 		output, err := services.TestDeploy.Restart(ctx, input)
 		return nil, output, err
 	})
-	mcp.AddTool(server, &mcp.Tool{
+	addTool(server, &mcp.Tool{
 		Name: "list_test_deploy_services", Description: "List PSL 004 services with a configured triggerable Flow target.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input testdeploy.ListServicesInput) (*mcp.CallToolResult, testdeploy.ListServicesOutput, error) {
 		output, err := services.TestFlow.ListServices(ctx, input)
 		return nil, output, err
 	})
-	mcp.AddTool(server, &mcp.Tool{
+	addTool(server, &mcp.Tool{
 		Name: "list_test_deploy_processes", Description: "Report whether the configured Flow target is fixed or its process options are managed by the pipeline. Does not query Flow or Supervisor.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input testdeploy.ProcessesInput) (*mcp.CallToolResult, testdeploy.ProcessesOutput, error) {
 		output, err := services.TestFlow.ListProcesses(ctx, input)
@@ -181,12 +190,12 @@ func New(services Services) *mcp.Server {
 		Annotations:  &mcp.ToolAnnotations{ReadOnlyHint: true},
 		OutputSchema: json.RawMessage(`{"type":"object","required":["output"],"properties":{"output":{"type":"string"}}}`),
 	}, services.TestFlow.Plan)
-	mcp.AddTool(server, &mcp.Tool{
+	addTool(server, &mcp.Tool{
 		Name: "deploy_test_service", Description: "Retired local deployment tool. Use start_test_deployment to trigger Flow.",
 	}, func(context.Context, *mcp.CallToolRequest, testdeploy.DeploymentInput) (*mcp.CallToolResult, testdeploy.CommandOutput, error) {
 		return nil, testdeploy.CommandOutput{}, errors.New("local code deployment is retired; use start_test_deployment to trigger Flow")
 	})
-	mcp.AddTool(server, &mcp.Tool{
+	addTool(server, &mcp.Tool{
 		Name: "query_test_redis",
 		Description: "Run one bounded read-only Redis command against the approved PSL test environment. " +
 			"Unbounded collection commands and write commands are rejected.",
@@ -194,7 +203,7 @@ func New(services Services) *mcp.Server {
 		output, err := services.Redis.Query(ctx, input)
 		return nil, output, err
 	})
-	mcp.AddTool(server, &mcp.Tool{
+	addTool(server, &mcp.Tool{
 		Name: "get_test_user_snapshot",
 		Description: "Get a privacy-minimized PSL test user snapshot by UID, including non-sensitive profile state, VIP records, " +
 			"and bounded commodity, equipped-item, and prop-card backpack rows. Sections report partial errors independently.",
@@ -202,7 +211,7 @@ func New(services Services) *mcp.Server {
 		output, err := services.UserSnapshot.Get(ctx, input)
 		return nil, output, err
 	})
-	mcp.AddTool(server, &mcp.Tool{
+	addTool(server, &mcp.Tool{
 		Name:         "inspect_test_redis",
 		OutputSchema: inspectRedisOutputSchema(),
 		Description: "Inspect one exact PSL test Redis key with TYPE, TTL, and bounded type-aware content. " +
@@ -211,25 +220,25 @@ func New(services Services) *mcp.Server {
 		output, err := services.RedisInspector.Inspect(ctx, input)
 		return nil, output, err
 	})
-	mcp.AddTool(server, &mcp.Tool{
+	addTool(server, &mcp.Tool{
 		Name: "list_test_log_sources", Description: "List allowlisted PSL test log sources through the configured remote read-only backend.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input testlogs.ListSourcesInput) (*mcp.CallToolResult, testlogs.ListSourcesOutput, error) {
 		output, err := services.TestLogs.ListSources(ctx, input)
 		return nil, output, err
 	})
-	mcp.AddTool(server, &mcp.Tool{
+	addTool(server, &mcp.Tool{
 		Name: "search_test_logs", Description: "Search one allowlisted PSL test log source using bounded literal matching and server-side sensitive-value redaction.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input testlogs.SearchInput) (*mcp.CallToolResult, testlogs.SearchOutput, error) {
 		output, err := services.TestLogs.Search(ctx, input)
 		return nil, output, err
 	})
-	mcp.AddTool(server, &mcp.Tool{
+	addTool(server, &mcp.Tool{
 		Name: "trace_test_logs", Description: "Correlate one literal trace ID across up to eight selected PSL test log sources under a shared scan/output budget.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input testlogs.TraceInput) (*mcp.CallToolResult, testlogs.TraceOutput, error) {
 		output, err := services.TestLogs.Trace(ctx, input)
 		return nil, output, err
 	})
-	mcp.AddTool(server, &mcp.Tool{
+	addTool(server, &mcp.Tool{
 		Name:         "call_test_readonly_api",
 		OutputSchema: callReadOnlyAPIOutputSchema(),
 		Description:  "Call an arbitrary HTTP or HTTPS URL from the PSL test MCP host. The URL, method, query, headers, and body are supplied by the caller; responses are size-bounded and sensitive fields are redacted.",
@@ -237,13 +246,13 @@ func New(services Services) *mcp.Server {
 		output, err := services.ReadOnlyAPI.Call(ctx, input)
 		return nil, output, err
 	})
-	mcp.AddTool(server, &mcp.Tool{
+	addTool(server, &mcp.Tool{
 		Name: "list_testbot_endpoints", Description: "List operator-configured PSL test endpoints available to the authenticated testbot and whether each endpoint has side effects.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input testbot.ListInput) (*mcp.CallToolResult, testbot.ListOutput, error) {
 		output, err := services.TestBot.List(ctx, input)
 		return nil, output, err
 	})
-	mcp.AddTool(server, &mcp.Tool{
+	addTool(server, &mcp.Tool{
 		Name:         "call_testbot_api",
 		OutputSchema: callTestBotAPIOutputSchema(),
 		Description:  "Log in the configured PSL test user when needed, call one allowlisted user API with User-Token, and return a redacted bounded response. Endpoints marked with side effects require confirm_side_effect=true.",
@@ -251,32 +260,32 @@ func New(services Services) *mcp.Server {
 		output, err := services.TestBot.Call(ctx, input)
 		return nil, output, err
 	})
-	mcp.AddTool(server, &mcp.Tool{
+	addTool(server, &mcp.Tool{
 		Name: "list_test_runtime_sources", Description: "List allowlisted PSL test service runtime sources through the configured remote read-only backend.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input testlogs.ListRuntimeSourcesInput) (*mcp.CallToolResult, testlogs.ListRuntimeSourcesOutput, error) {
 		output, err := services.TestLogs.ListRuntimeSources(ctx, input)
 		return nil, output, err
 	})
-	mcp.AddTool(server, &mcp.Tool{
+	addTool(server, &mcp.Tool{
 		Name: "get_test_service_runtime", Description: "Inspect allowlisted PSL test service binary build/VCS metadata and non-sensitive configuration values and hashes.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input testlogs.GetRuntimeInput) (*mcp.CallToolResult, testlogs.GetRuntimeOutput, error) {
 		output, err := services.TestLogs.GetRuntime(ctx, input)
 		return nil, output, err
 	})
-	mcp.AddTool(server, &mcp.Tool{
+	addTool(server, &mcp.Tool{
 		Name: "get_mcp_info", Description: "Get this MCP server's own version, build revision, transport, listen address, PID and uptime.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input mcpinfo.Input) (*mcp.CallToolResult, mcpinfo.Info, error) {
 		output, err := services.MCPInfo.Get(ctx, input)
 		return nil, output, err
 	})
-	mcp.AddTool(server, &mcp.Tool{
+	addTool(server, &mcp.Tool{
 		Name: "list_test_log_files", Description: "List log files under the server-configured log root (log_files_root) ordered by most recent modification. " +
 			"Read-only metadata only; the root is fixed server-side and symlinks are skipped.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input processlogs.ListInput) (*mcp.CallToolResult, processlogs.ListOutput, error) {
 		output, err := services.ProcessLogs.List(ctx, input)
 		return nil, output, err
 	})
-	mcp.AddTool(server, &mcp.Tool{
+	addTool(server, &mcp.Tool{
 		Name: "tail_test_process_logs", Description: "Tail the last lines of allowlisted PSL 004 Supervisor process stdout/stderr log files. " +
 			"Pass a source from the server-side allowlist, or a bare file name inside the configured log_files_root. " +
 			"Paths are configured server-side; lines are length-bounded and redacted.",
@@ -284,7 +293,10 @@ func New(services Services) *mcp.Server {
 		output, err := services.ProcessLogs.Tail(ctx, input)
 		return nil, output, err
 	})
-	return server
+	if services.Audit != nil || services.Snapshot != nil {
+		server.AddReceivingMiddleware(server.callMiddleware(services))
+	}
+	return server.Server
 }
 
 // These schemas are explicit because jsonschema-go represents interface{} as the

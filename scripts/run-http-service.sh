@@ -16,4 +16,10 @@ set -a
 . "$env_file"
 set +a
 
+admin_file="$install_root/configs/admin-console.json"
+if [ -z "${PS_DEVTOOLS_ADMIN_CONFIG:-}" ] && { [ -e "$admin_file" ] || [ -L "$admin_file" ]; }; then
+	PS_DEVTOOLS_ADMIN_CONFIG=$admin_file
+	export PS_DEVTOOLS_ADMIN_CONFIG
+fi
+
 exec "$install_root/bin/ps-devtools-mcp" --transport=http

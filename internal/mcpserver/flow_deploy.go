@@ -17,7 +17,7 @@ const flowInputSchema = `{"type":"object","additionalProperties":false,"required
  "keep_backups":{"type":"integer","description":"Deprecated compatibility field; only omitted, 0, or the former default 3 is accepted."}
 }}`
 
-func addFlowTool[Out any](server *mcp.Server, tool *mcp.Tool, call func(context.Context, testdeploy.DeploymentInput) (Out, error)) {
+func addFlowTool[Out any](server *toolRegistry, tool *mcp.Tool, call func(context.Context, testdeploy.DeploymentInput) (Out, error)) {
 	tool.InputSchema = json.RawMessage(flowInputSchema)
 	// Decode with a fixed error instead of echoing raw argument values in SDK
 	// validation errors (for example if a caller mistakenly supplies a URL).
@@ -28,6 +28,7 @@ func addFlowTool[Out any](server *mcp.Server, tool *mcp.Tool, call func(context.
 		var args map[string]json.RawMessage
 		invalid := errors.New("invalid Flow deployment arguments; use service and the documented selection fields only")
 		if json.Unmarshal(req.Params.Arguments, &args) != nil || len(args) == 0 {
+			setInvalidCallArguments(ctx)
 			result.SetError(invalid)
 			return result, nil
 		}
@@ -45,11 +46,13 @@ func addFlowTool[Out any](server *mcp.Server, tool *mcp.Tool, call func(context.
 				value = &input.KeepBackups
 			}
 			if value == nil || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || json.Unmarshal(raw, value) != nil {
+				setInvalidCallArguments(ctx)
 				result.SetError(invalid)
 				return result, nil
 			}
 		}
 		if input.Service == "" {
+			setInvalidCallArguments(ctx)
 			result.SetError(invalid)
 			return result, nil
 		}

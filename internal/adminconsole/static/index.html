@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PS DevTools 运维控制台</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header>
+    <div class="frame topbar">
+      <strong>PS DevTools <span>运维控制台</span></strong>
+      <span id="session"></span>
+    </div>
+  </header>
+  <main class="frame">
+    <nav aria-label="控制台页面">
+      <a href="#overview">概览</a>
+      <a href="#config">配置</a>
+      <a href="#calls">调用记录</a>
+    </nav>
+    <section id="overview" hidden>
+      <div class="section-heading"><h1>运行概览</h1><button id="overview-refresh">刷新</button></div>
+      <dl id="runtime" class="metrics"></dl>
+      <h2>配置状态</h2>
+      <dl id="overview-config" class="metrics"></dl>
+      <h2>调用审计</h2>
+      <dl id="audit-stats" class="metrics"></dl>
+      <h2>Flow 触发记录</h2>
+      <p class="notice">“已受理”仅表示 Flow 接受了触发请求。</p>
+      <div id="flow-history" class="table-frame"></div>
+    </section>
+    <section id="config" hidden>
+      <div class="section-heading"><h1>配置管理</h1><button id="config-refresh">刷新</button></div>
+      <dl id="config-state" class="metrics"></dl>
+      <p id="config-unavailable" class="notice" hidden></p>
+      <form id="publish" hidden>
+        <label>直连 MySQL 返回行数上限<input name="maxRows" type="number" min="1" step="1" required></label>
+        <button id="validate" type="button">校验</button>
+        <button type="submit" class="primary">发布</button>
+      </form>
+      <p id="config-message" role="status"></p>
+      <h2>配置版本</h2>
+      <div id="versions" class="table-frame"></div>
+      <button id="versions-next" hidden>更早版本</button>
+      <h2>管理审计</h2>
+      <div id="admin-audit" class="table-frame"></div>
+      <button id="admin-audit-next" hidden>更早操作</button>
+    </section>
+    <section id="calls" hidden>
+      <div class="section-heading"><h1>调用记录</h1></div>
+      <form id="calls-filter">
+        <label>起始时间（本地）<input name="from" type="datetime-local"></label>
+        <label>截止时间（本地）<input name="to" type="datetime-local"></label>
+        <label>工具<input name="tool" maxlength="96"></label>
+        <label>调用身份<input name="actor" maxlength="128"></label>
+        <label>结果<select name="outcome">
+          <option value="">全部</option>
+          <option value="success">成功</option>
+          <option value="tool_error">工具错误</option>
+          <option value="protocol_error">协议或参数错误</option>
+        </select></label>
+        <button type="submit" class="primary">筛选</button>
+      </form>
+      <p class="notice">默认查询最近 24 小时。身份表示 MCP Token 的配置名。</p>
+      <p id="calls-status" role="status"></p>
+      <div id="calls-list" class="table-frame"></div>
+      <button id="calls-next" hidden>更早记录</button>
+    </section>
+    <p id="page-error" role="alert"></p>
+  </main>
+</body>
+</html>
