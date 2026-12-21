@@ -6,9 +6,7 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"os/signal"
 	"runtime/debug"
-	"syscall"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -180,9 +178,8 @@ func main() {
 		services.TestLogs = bridge
 	}
 
-	server := mcpserver.New(services)
 	if config.Transport == appconfig.TransportHTTP {
-		if err := runHTTP(config, server, logger); err != nil {
+		if err := serveHTTP(config, services, deployManager, logger); err != nil {
 			logger.Fatal(err)
 		}
 		return
@@ -190,12 +187,13 @@ func main() {
 
 	// STDIO carries MCP JSON-RPC on stdout. Diagnostics must stay on stderr or
 	// they corrupt the protocol stream and disconnect the client.
+	server := mcpserver.New(services)
 	if err := server.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
 		logger.Fatal(err)
 	}
 }
 
-func runHTTP(config appconfig.Config, server *mcp.Server, logger *log.Logger) error {
+func runHTTP(ctx context.Context, config appconfig.Config, server *mcp.Server, logger *log.Logger) error {
 	tokens := make(map[string]string, len(config.AuthTokens)+1)
 	for name, token := range config.AuthTokens {
 		tokens[name] = token
@@ -214,8 +212,6 @@ func runHTTP(config appconfig.Config, server *mcp.Server, logger *log.Logger) er
 		IdleTimeout:  60 * time.Second,
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	serverError := make(chan error, 1)
 	go func() {
 		logger.Printf("transport=http listen=%q path=/mcp", config.ListenAddress)

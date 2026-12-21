@@ -27,7 +27,7 @@ type runReportOutput struct {
 	Markdown string            `json:"markdown"`
 }
 
-func addCandidatePreflightTool(server *mcp.Server, preflight *testbot.DevPreflight, principal func(context.Context) string) {
+func addCandidatePreflightTool(server *toolRegistry, preflight *testbot.DevPreflight, principal func(context.Context) string) {
 	// The typed SDK handler can echo raw arguments in validation errors.
 	// Publish the schema but decode here and return only fixed error messages.
 	server.AddTool(&mcp.Tool{
@@ -46,6 +46,7 @@ func addCandidatePreflightTool(server *mcp.Server, preflight *testbot.DevPreflig
 		decoder := json.NewDecoder(bytes.NewReader(req.Params.Arguments))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&in); err != nil {
+			setInvalidCallArguments(ctx)
 			result.SetError(errors.New("invalid TestBot preflight arguments: expected area and an array of phone number strings"))
 			return result, nil
 		}
@@ -64,8 +65,8 @@ func addCandidatePreflightTool(server *mcp.Server, preflight *testbot.DevPreflig
 	})
 }
 
-func addMobileRunTools(server *mcp.Server, run *testbot.MobileRun, principal func(context.Context) string) {
-	mcp.AddTool(server, &mcp.Tool{Name: "create_testbot", Description: "Start a 004 App session. Only reserved numbers can register. Outside the range, only explicitly configured accounts can use password login, including in auto mode."}, func(ctx context.Context, _ *mcp.CallToolRequest, in mobileEnrollInput) (*mcp.CallToolResult, testbot.RunBot, error) {
+func addMobileRunTools(server *toolRegistry, run *testbot.MobileRun, principal func(context.Context) string) {
+	addTool(server, &mcp.Tool{Name: "create_testbot", Description: "Start a 004 App session. Only reserved numbers can register. Outside the range, only explicitly configured accounts can use password login, including in auto mode."}, func(ctx context.Context, _ *mcp.CallToolRequest, in mobileEnrollInput) (*mcp.CallToolResult, testbot.RunBot, error) {
 		if principal(ctx) == "" {
 			return nil, testbot.RunBot{}, errors.New("TestBot run is not available to this caller")
 		}
@@ -75,14 +76,14 @@ func addMobileRunTools(server *mcp.Server, run *testbot.MobileRun, principal fun
 		bot, err := run.EnrollMobile(ctx, testbot.MobileEnrollmentInput{Mobile: in.Mobile, Password: in.Password, Mode: in.Mode})
 		return nil, bot, err
 	})
-	mcp.AddTool(server, &mcp.Tool{Name: "call_testbot_request", OutputSchema: callTestBotAPIOutputSchema(), Description: "Execute an App request as an enrolled Bot."}, func(ctx context.Context, _ *mcp.CallToolRequest, in testbot.RunRequest) (*mcp.CallToolResult, testbot.CallOutput, error) {
+	addTool(server, &mcp.Tool{Name: "call_testbot_request", OutputSchema: callTestBotAPIOutputSchema(), Description: "Execute an App request as an enrolled Bot."}, func(ctx context.Context, _ *mcp.CallToolRequest, in testbot.RunRequest) (*mcp.CallToolResult, testbot.CallOutput, error) {
 		if principal(ctx) == "" {
 			return nil, testbot.CallOutput{}, errors.New("TestBot run is not available to this caller")
 		}
 		out, err := run.Call(ctx, in)
 		return nil, out, err
 	})
-	mcp.AddTool(server, &mcp.Tool{Name: "get_testbot_run_report", Description: "Read the redacted TestBot run report."}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, runReportOutput, error) {
+	addTool(server, &mcp.Tool{Name: "get_testbot_run_report", Description: "Read the redacted TestBot run report."}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, runReportOutput, error) {
 		if principal(ctx) == "" {
 			return nil, runReportOutput{}, errors.New("TestBot run is not available to this caller")
 		}
@@ -91,14 +92,14 @@ func addMobileRunTools(server *mcp.Server, run *testbot.MobileRun, principal fun
 	})
 }
 
-func addRunTools(server *mcp.Server, run *testbot.Run, principal func(context.Context) string) {
+func addRunTools(server *toolRegistry, run *testbot.Run, principal func(context.Context) string) {
 	check := func(ctx context.Context) error {
 		if principal(ctx) == "" {
 			return errors.New("TestBot run is not available to this caller")
 		}
 		return nil
 	}
-	mcp.AddTool(server, &mcp.Tool{Name: "create_testbot", Description: "Enroll one reserved 004 test account. Requests a verification code before registering and starting an independent App session."}, func(ctx context.Context, _ *mcp.CallToolRequest, in enrollInput) (*mcp.CallToolResult, testbot.RunBot, error) {
+	addTool(server, &mcp.Tool{Name: "create_testbot", Description: "Enroll one reserved 004 test account. Requests a verification code before registering and starting an independent App session."}, func(ctx context.Context, _ *mcp.CallToolRequest, in enrollInput) (*mcp.CallToolResult, testbot.RunBot, error) {
 		if err := check(ctx); err != nil {
 			return nil, testbot.RunBot{}, err
 		}
@@ -108,14 +109,14 @@ func addRunTools(server *mcp.Server, run *testbot.Run, principal func(context.Co
 		bot, err := run.Enroll(ctx)
 		return nil, bot, err
 	})
-	mcp.AddTool(server, &mcp.Tool{Name: "call_testbot_request", Description: "Execute one App business request on the fixed 004 test origin as an enrolled Bot. Explicit confirmation is required for every unclassified request.", OutputSchema: callTestBotAPIOutputSchema()}, func(ctx context.Context, _ *mcp.CallToolRequest, in testbot.RunRequest) (*mcp.CallToolResult, testbot.CallOutput, error) {
+	addTool(server, &mcp.Tool{Name: "call_testbot_request", Description: "Execute one App business request on the fixed 004 test origin as an enrolled Bot. Explicit confirmation is required for every unclassified request.", OutputSchema: callTestBotAPIOutputSchema()}, func(ctx context.Context, _ *mcp.CallToolRequest, in testbot.RunRequest) (*mcp.CallToolResult, testbot.CallOutput, error) {
 		if err := check(ctx); err != nil {
 			return nil, testbot.CallOutput{}, err
 		}
 		result, err := run.Call(ctx, in)
 		return nil, result, err
 	})
-	mcp.AddTool(server, &mcp.Tool{Name: "get_testbot_run_report", Description: "Read the current in-memory run's Bot roster and redacted execution timeline as structured JSON and Markdown."}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, runReportOutput, error) {
+	addTool(server, &mcp.Tool{Name: "get_testbot_run_report", Description: "Read the current in-memory run's Bot roster and redacted execution timeline as structured JSON and Markdown."}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, runReportOutput, error) {
 		if err := check(ctx); err != nil {
 			return nil, runReportOutput{}, err
 		}

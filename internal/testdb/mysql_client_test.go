@@ -2,13 +2,37 @@ package testdb
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/olaola-chat/ps-devtools-mcp/internal/runtimeconfig"
 )
+
+func TestMySQLClientUsesBoundLimitOnlyToTighten(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	client := newMySQLClient(db, db, time.Second, 2, 2048)
+	for _, tc := range []struct{ bound, expected int }{{1, 1}, {100, 2}, {0, 2}} {
+		mock.ExpectBegin()
+		mock.ExpectQuery("SHOW TABLES").WillReturnRows(sqlmock.NewRows([]string{"name"}).AddRow("one").AddRow("two").AddRow("three"))
+		mock.ExpectRollback()
+		ctx := runtimeconfig.Bind(context.Background(), runtimeconfig.Snapshot{Version: 1, MaxRows: tc.bound})
+		_, err := client.Query(ctx, QueryInput{Statement: "SHOW TABLES", Engine: EngineXianshiSQL})
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("exceeds %d rows", tc.expected)) {
+			t.Fatalf("bound=%d: %v", tc.bound, err)
+		}
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestMySQLClientQueryUsesReadOnlyTransaction(t *testing.T) {
 	db, mock, err := sqlmock.New()

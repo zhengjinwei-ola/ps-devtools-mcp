@@ -1,0 +1,161 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/go-sql-driver/mysql"
+	"github.com/olaola-chat/ps-devtools-mcp/internal/adminaudit"
+	"github.com/olaola-chat/ps-devtools-mcp/internal/adminconsole"
+	"github.com/olaola-chat/ps-devtools-mcp/internal/adminstore"
+	"github.com/olaola-chat/ps-devtools-mcp/internal/appconfig"
+	"github.com/olaola-chat/ps-devtools-mcp/internal/httptransport"
+	"github.com/olaola-chat/ps-devtools-mcp/internal/mcpinfo"
+	"github.com/olaola-chat/ps-devtools-mcp/internal/mcpserver"
+	"github.com/olaola-chat/ps-devtools-mcp/internal/runtimeconfig"
+	"github.com/olaola-chat/ps-devtools-mcp/internal/testdeploy"
+)
+
+func serveHTTP(config appconfig.Config, services mcpserver.Services, history *testdeploy.Manager, logger *log.Logger) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	settings, err := loadAdminSettings()
+	if err != nil {
+		return err
+	}
+	if settings.Socket == "" {
+		return runHTTP(ctx, config, mcpserver.New(services), logger)
+	}
+	db, err := openAdminDB(settings.MySQLDSN)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	store := adminstore.New(db)
+	state := runtimeconfig.New(config.DirectDBEnabled(), func(ctx context.Context) (runtimeconfig.Snapshot, error) {
+		version, err := store.Current(ctx)
+		return runtimeconfig.Snapshot{Version: version.ID, MaxRows: version.MaxRows}, err
+	})
+	audit := adminaudit.New(store, logger)
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		if err := audit.Close(closeCtx); err != nil {
+			logger.Print("operation=admin_audit stage=shutdown result=timeout")
+		}
+	}()
+	services.Audit = audit
+	services.AuditPrincipal = httptransport.Principal
+	services.Snapshot = func() runtimeconfig.Snapshot { return state.Status().Snapshot }
+	handler, err := adminconsole.New(adminconsole.Options{
+		Origin:     settings.Origin,
+		LocalToken: settings.LocalToken,
+		Store:      store, Supported: config.DirectDBEnabled(), BaselineRows: runtimeconfig.MaxRows,
+		Runtime: func(ctx context.Context) any {
+			info, _ := services.MCPInfo.Get(ctx, mcpinfo.Input{})
+			return info
+		},
+		ConfigStatus: func() any { return state.Status() },
+		FlowHistory:  func(ctx context.Context) (any, error) { return recentFlow(ctx, history) },
+		AuditStats:   func() any { return audit.Stats() },
+	})
+	if err != nil {
+		return err
+	}
+	listener, err := adminconsole.ListenUnix(settings.Socket)
+	if err != nil {
+		return fmt.Errorf("listen for admin console: %w", err)
+	}
+	defer listener.Close()
+	admin := &http.Server{
+		Handler: handler, ConnContext: adminconsole.UnixConnContext,
+		ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 8 * time.Second,
+		IdleTimeout: 30 * time.Second,
+	}
+	adminDone := make(chan error, 1)
+	go func() { adminDone <- admin.Serve(listener) }()
+	go func() {
+		if err := <-adminDone; err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.Print("operation=admin_console stage=serve result=failed")
+		}
+	}()
+	refreshCtx, cancelRefresh := context.WithCancel(ctx)
+	refreshDone := make(chan struct{})
+	go func() {
+		defer close(refreshDone)
+		pollConfig(refreshCtx, state)
+	}()
+	defer func() {
+		cancelRefresh()
+		<-refreshDone
+		closeCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		if err := admin.Shutdown(closeCtx); err != nil {
+			_ = admin.Close()
+		}
+	}()
+	return runHTTP(ctx, config, mcpserver.New(services), logger)
+}
+
+func pollConfig(ctx context.Context, state *runtimeconfig.State) {
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		queryCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		state.Refresh(queryCtx)
+		cancel()
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func openAdminDB(dsn string) (*sql.DB, error) {
+	cfg, err := mysql.ParseDSN(dsn)
+	if err != nil || cfg.DBName != "config" || cfg.User == "" || cfg.Passwd == "" ||
+		(cfg.Net != "tcp" && cfg.Net != "unix") || cfg.MultiStatements || cfg.AllowAllFiles {
+		return nil, errors.New("admin MySQL DSN requires dedicated credentials for the config database via TCP or Unix socket")
+	}
+	cfg.ParseTime = true
+	cfg.Loc = time.UTC
+	cfg.Timeout = 2 * time.Second
+	cfg.ReadTimeout = 3 * time.Second
+	cfg.WriteTimeout = 3 * time.Second
+	connector, err := mysql.NewConnector(cfg)
+	if err != nil {
+		return nil, errors.New("invalid admin MySQL DSN connection settings")
+	}
+	db := sql.OpenDB(connector)
+	db.SetMaxOpenConns(4)
+	db.SetMaxIdleConns(2)
+	db.SetConnMaxLifetime(5 * time.Minute)
+	return db, nil
+}
+
+func recentFlow(ctx context.Context, history *testdeploy.Manager) (any, error) {
+	recent, err := history.Recent(ctx, testdeploy.RecentDeploymentsInput{Limit: 50})
+	type trigger struct {
+		ID        string                      `json:"deployment_id"`
+		Service   string                      `json:"service"`
+		Status    testdeploy.DeploymentStatus `json:"status"`
+		StartedAt time.Time                   `json:"started_at"`
+	}
+	result := make([]trigger, 0, len(recent.Deployments))
+	for _, task := range recent.Deployments {
+		switch task.Status {
+		case testdeploy.FlowTriggered, testdeploy.FlowRejected, testdeploy.FlowUnknown:
+			result = append(result, trigger{task.DeploymentID, task.Service, task.Status, task.StartedAt})
+		}
+	}
+	return result, err
+}
