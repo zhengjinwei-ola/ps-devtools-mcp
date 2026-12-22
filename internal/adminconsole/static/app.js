@@ -47,6 +47,7 @@ let config;
 let updating = false;
 let callsQuery = new URLSearchParams();
 let serviceStatuses = [];
+const expandedCards = new Set();
 let latestSnapshot = null;
 let latestSeries = null;
 let eventCursor = "";
@@ -1031,7 +1032,9 @@ function renderServiceMatrix(containerId) {
     groupBar.append(badge(rev ? `SHA ${String(rev).slice(0, 8)}` : "版本未核验", rev ? "violet" : "neutral"));
 
     const chips = text("div", "", "process-chips");
-    rows.slice(0, 8).forEach((proc) => {
+    const expanded = expandedCards.has(entry.service);
+    const visibleRows = expanded ? rows : rows.slice(0, 8);
+    visibleRows.forEach((proc) => {
       const btn = text("button", "", "process-chip");
       btn.type = "button";
       const dotTone = proc.state === "RUNNING" ? "dot-ok" :
@@ -1041,11 +1044,22 @@ function renderServiceMatrix(containerId) {
       btn.onclick = () => openServiceDrawer(entry.service, proc.process, btn);
       chips.append(btn);
     });
-    if (rows.length > 8) {
-      const moreBtn = text("button", `+${rows.length - 8} 更多…`, "process-chip");
+    if (rows.length > visibleRows.length) {
+      const moreBtn = text("button", `+${rows.length - visibleRows.length} 更多…`, "process-chip");
       moreBtn.type = "button";
-      moreBtn.onclick = () => openServiceDrawer(entry.service, rows[0]?.process ?? "", moreBtn);
+      moreBtn.onclick = () => {
+        expandedCards.add(entry.service);
+        renderServiceMatrix("services-cards");
+      };
       chips.append(moreBtn);
+    } else if (expanded && rows.length > 8) {
+      const lessBtn = text("button", "收起", "process-chip");
+      lessBtn.type = "button";
+      lessBtn.onclick = () => {
+        expandedCards.delete(entry.service);
+        renderServiceMatrix("services-cards");
+      };
+      chips.append(lessBtn);
     }
     card.append(head, groupBar, chips);
     return card;
