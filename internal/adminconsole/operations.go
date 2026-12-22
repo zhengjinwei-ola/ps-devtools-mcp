@@ -147,6 +147,7 @@ func (h *Handler) runOperation(w http.ResponseWriter, r *http.Request, user iden
 	if err != nil && h.opts.Operations.Logger != nil {
 		h.opts.Operations.Logger.Printf("operation=%s stage=audit service=%q outcome=%s audit_recorded=false", action, input.Service, result.Outcome)
 	}
+	h.recordEvent("ops", input.Service, action+":"+result.Outcome)
 	writeJSON(w, status, result)
 }
 

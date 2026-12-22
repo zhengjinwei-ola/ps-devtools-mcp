@@ -52,6 +52,10 @@ type SkippedRounds struct {
 	Process uint64
 }
 
+type eventHookHolder struct {
+	fn func(at time.Time, kind, subject, outcome string)
+}
+
 type Sampler struct {
 	provider   provider
 	status     func(context.Context) ([]Target, error)
@@ -61,6 +65,7 @@ type Sampler struct {
 
 	started      atomic.Bool
 	skipped      [4]atomic.Uint64
+	eventHook    atomic.Value
 	mu           sync.RWMutex
 	host, local  Module
 	hostScope    string
@@ -72,6 +77,21 @@ type Sampler struct {
 	services     map[string]monitoredService
 	processes    map[SeriesKey]monitoredProcess
 	history      *history
+}
+
+func (s *Sampler) SetEventHook(fn func(at time.Time, kind, subject, outcome string)) {
+	s.eventHook.Store(eventHookHolder{fn: fn})
+}
+
+func (s *Sampler) emitEvents(at time.Time, events [][3]string) {
+	if len(events) == 0 {
+		return
+	}
+	if holder, ok := s.eventHook.Load().(eventHookHolder); ok && holder.fn != nil {
+		for _, ev := range events {
+			holder.fn(at, ev[0], ev[1], ev[2])
+		}
+	}
 }
 
 func New(p provider, status func(context.Context) ([]Target, error), self func() Module) *Sampler {
@@ -191,78 +211,100 @@ func (s *Sampler) collectStatus(ctx context.Context) bool {
 	}
 	targets, err := s.status(ctx)
 	at := s.now()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err != nil || ctx.Err() != nil {
-		for key, service := range s.services {
-			service.gap, service.quality = true, "unavailable"
-			s.services[key] = service
+	var emitted [][3]string
+	ok := func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if err != nil || ctx.Err() != nil {
+			for key, service := range s.services {
+				service.gap, service.quality = true, "unavailable"
+				s.services[key] = service
+			}
+			return false
 		}
-		return false
-	}
-	services := make(map[string]monitoredService)
-	processes := make(map[SeriesKey]monitoredProcess)
-	for _, t := range targets {
-		if t.Service == "" || t.Process != "" {
-			continue
-		}
-		previous := s.services[t.Service]
-		service := monitoredService{quality: statusQuality(t.Quality), at: at, gap: previous.quality == "unavailable"}
-		if service.quality == "unavailable" {
-			service.at, service.gap = previous.at, true
-		}
-		services[t.Service] = service
-		if len(services) == maxTargets {
-			break
-		}
-	}
-	for _, t := range targets {
-		if t.Service == "" || t.Process == "" {
-			continue
-		}
-		key := SeriesKey{Scope: "process", Service: t.Service, Process: t.Process}
-		previous := s.processes[key]
-		if _, exists := services[t.Service]; !exists {
-			if len(services) == maxTargets {
+		services := make(map[string]monitoredService)
+		processes := make(map[SeriesKey]monitoredProcess)
+		for _, t := range targets {
+			if t.Service == "" || t.Process != "" {
 				continue
 			}
-			services[t.Service] = monitoredService{quality: statusQuality(t.Quality), at: at, gap: s.services[t.Service].quality == "unavailable"}
+			previous := s.services[t.Service]
+			service := monitoredService{quality: statusQuality(t.Quality), at: at, gap: previous.quality == "unavailable"}
+			if service.quality == "unavailable" {
+				service.at, service.gap = previous.at, true
+			} else if !previous.at.IsZero() && previous.quality == "unavailable" {
+				emitted = append(emitted, [3]string{"observation_gap", t.Service, "recovered"})
+			}
+			services[t.Service] = service
+			if len(services) == maxTargets {
+				break
+			}
 		}
-		if previous.target.PID != t.PID || previous.target.State != t.State {
-			previous.identified, previous.baseline, previous.quarantined = false, false, false
-			previous.reading = Process{}
-		}
-		previous.target, previous.authorizedAt = t, at
-		if t.State != "RUNNING" {
-			previous.reading = Process{Module: Module{Quality: statusQuality(t.Quality), SampledAt: timestamp(at)}}
-		}
-		processes[key] = previous
-		if len(processes) == maxTargets {
-			break
-		}
-	}
-	// A partial inventory cannot establish that an omitted process has stopped.
-	for key, previous := range s.processes {
-		service, authorized := services[key.Service]
-		if _, exists := processes[key]; !exists && authorized && service.quality != "ok" && len(processes) < maxTargets {
-			previous.authorizedAt = time.Time{}
-			previous.baseline = false
+		for _, t := range targets {
+			if t.Service == "" || t.Process == "" {
+				continue
+			}
+			key := SeriesKey{Scope: "process", Service: t.Service, Process: t.Process}
+			previous := s.processes[key]
+			if _, exists := services[t.Service]; !exists {
+				if len(services) == maxTargets {
+					continue
+				}
+				prevSvc := s.services[t.Service]
+				svc := monitoredService{quality: statusQuality(t.Quality), at: at, gap: prevSvc.quality == "unavailable"}
+				if !prevSvc.at.IsZero() && prevSvc.quality == "unavailable" && usable(svc.quality) {
+					emitted = append(emitted, [3]string{"observation_gap", t.Service, "recovered"})
+				}
+				services[t.Service] = svc
+			}
+			svc := services[t.Service]
+			if !previous.authorizedAt.IsZero() && !svc.gap && usable(svc.quality) &&
+				previous.target.State != "" && previous.target.State != "UNKNOWN" &&
+				t.State != "" && t.State != "UNKNOWN" {
+				if previous.target.State != t.State {
+					emitted = append(emitted, [3]string{"process_state", t.Service + "/" + t.Process, t.State})
+				} else if t.State == "RUNNING" && previous.target.PID > 0 && t.PID > 0 && previous.target.PID != t.PID {
+					emitted = append(emitted, [3]string{"process_state", t.Service + "/" + t.Process, "restarted"})
+				}
+			}
+			if previous.target.PID != t.PID || previous.target.State != t.State {
+				previous.identified, previous.baseline, previous.quarantined = false, false, false
+				previous.reading = Process{}
+			}
+			previous.target, previous.authorizedAt = t, at
+			if t.State != "RUNNING" {
+				previous.reading = Process{Module: Module{Quality: statusQuality(t.Quality), SampledAt: timestamp(at)}}
+			}
 			processes[key] = previous
+			if len(processes) == maxTargets {
+				break
+			}
 		}
-	}
-	for key, process := range processes {
-		if services[key.Service].gap {
-			process.baseline = false
-			processes[key] = process
+		// A partial inventory cannot establish that an omitted process has stopped.
+		for key, previous := range s.processes {
+			service, authorized := services[key.Service]
+			if _, exists := processes[key]; !exists && authorized && service.quality != "ok" && len(processes) < maxTargets {
+				previous.authorizedAt = time.Time{}
+				previous.baseline = false
+				processes[key] = previous
+			}
 		}
-	}
-	s.services, s.processes = services, processes
-	for _, service := range services {
-		if usable(service.quality) {
-			return true
+		for key, process := range processes {
+			if services[key.Service].gap {
+				process.baseline = false
+				processes[key] = process
+			}
 		}
-	}
-	return false
+		s.services, s.processes = services, processes
+		for _, service := range services {
+			if usable(service.quality) {
+				return true
+			}
+		}
+		return false
+	}()
+	s.emitEvents(at, emitted)
+	return ok
 }
 
 func statusQuality(q string) string {

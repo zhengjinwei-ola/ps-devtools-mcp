@@ -3,144 +3,500 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>PS DevTools 运维控制台</title>
+  <title>PS DevTools · 研发运维与可观测性中心</title>
   <link rel="stylesheet" href="./style.css">
   <script src="./app.js" defer></script>
 </head>
 <body>
   <aside class="sidebar">
-    <div class="brand"><span aria-hidden="true">P</span><strong>PS DevTools</strong></div>
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">⚡</span>
+      <div class="brand-copy">
+        <strong>PS DevTools</strong>
+        <small>DevOps &amp; Observability</small>
+      </div>
+    </div>
     <nav aria-label="控制台页面">
-      <a href="#overview"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>概览</a>
-      <a href="#services"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="1.6" fill="currentColor"/><circle cx="15" cy="12" r="1.6" fill="currentColor"/><circle cx="7" cy="18" r="1.6" fill="currentColor"/></svg>服务与运维</a>
-      <a href="#config"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/></svg>配置</a>
-      <a href="#calls"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 20h18M6 16v4M10 11v9M14 7v13M18 13v7"/></svg>调用观测</a>
-      <a href="#health"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 8-4-16-3 8H2"/></svg>系统自检</a>
+      <a href="#overview"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg><span>全局驾驶舱</span></a>
+      <a href="#services"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="1.7" fill="currentColor"/><circle cx="15" cy="12" r="1.7" fill="currentColor"/><circle cx="7" cy="18" r="1.7" fill="currentColor"/></svg><span>服务与运维</span></a>
+      <a href="#config"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/></svg><span>配置中心</span></a>
+      <a href="#calls"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 20h18M6 16v4M10 11v9M14 7v13M18 13v7"/></svg><span>调用观测</span></a>
+      <a href="#health"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 8-4-16-3 8H2"/></svg><span>系统自检</span></a>
     </nav>
-    <div id="session"></div>
+    <div class="sidebar-footer">
+      <div id="session" class="session-badge">正在验证会话…</div>
+      <p class="sidebar-hint">Local AI + Remote Tools · 零服务端模型</p>
+    </div>
   </aside>
-  <main>
-    <p id="page-error" role="alert"></p>
-    <section id="overview" hidden>
-      <div class="section-heading"><h1>运行概览</h1><button id="overview-refresh">刷新</button></div>
-      <dl id="runtime" class="metrics"></dl>
-      <div class="overview-panels">
-        <div>
-          <h2>配置状态</h2>
-          <dl id="overview-config" class="metrics"></dl>
-        </div>
-        <div>
-          <h2>调用审计</h2>
-          <dl id="audit-stats" class="metrics"></dl>
-        </div>
+
+  <div class="workspace">
+    <header class="topbar">
+      <div class="topbar-status">
+        <span id="env-pill" class="pill pill-cyan">ps-dev · 受控控制台</span>
+        <span id="sync-pill" class="pill">等待同步</span>
+        <span id="last-refresh" class="topbar-time">尚未刷新</span>
       </div>
-      <h2>Flow 触发记录</h2>
-      <p class="notice">“已受理”仅表示 Flow 接受了触发请求。</p>
-      <div id="flow-history" class="table-frame" tabindex="0" role="region" aria-label="Flow 触发记录"></div>
-    </section>
-    <section id="services" hidden>
-      <div class="section-heading"><h1>服务与运维</h1><button id="services-refresh">刷新</button></div>
-      <div id="service-status" class="table-frame" tabindex="0" role="region" aria-label="服务进程状态"></div>
-      <h2>运行时版本</h2>
-      <div id="service-runtime" class="table-frame" tabindex="0" role="region" aria-label="运行时版本"></div>
-      <h2>进程日志</h2>
-      <form id="logs-filter">
-        <label>日志目标<select name="target" id="log-target" required></select></label>
-        <label>尾读行数<input name="lines" type="number" min="10" max="200" value="100" required></label>
-        <button type="submit">读取</button>
-      </form>
-      <p id="logs-status" role="status"></p>
-      <div id="logs-output"></div>
-      <h2>Flow 发布</h2>
-      <form id="flow-form">
-        <label>服务<select name="service" id="flow-service" required></select></label>
-        <label>进程选择器（逗号分隔）<input name="processes"></label>
-        <button type="submit">预演</button>
-        <button id="flow-start" type="button" class="primary" hidden disabled>触发 Flow</button>
-      </form>
-      <pre id="flow-plan" hidden></pre>
-      <p id="flow-status" role="status"></p>
-      <div id="restart-panel" hidden>
-        <h2>重启业务进程</h2>
-        <form id="restart-form">
-          <label>服务<select name="service" id="restart-service" required></select></label>
-          <label>进程<select name="processes" id="restart-targets" multiple size="4" required></select></label>
-          <button id="restart-submit" type="submit" class="primary">重启</button>
+      <div class="topbar-actions">
+        <button id="cmdk-trigger" type="button" class="ghost-btn" aria-haspopup="dialog">搜索跳转 <kbd>⌘K</kbd></button>
+        <button id="theme-toggle" type="button" class="ghost-btn">切换亮色</button>
+        <button id="wallboard-toggle" type="button" class="ghost-btn">监控大屏</button>
+      </div>
+    </header>
+
+    <main>
+      <p id="page-error" role="alert"></p>
+
+      <section id="overview" hidden>
+        <div class="section-heading">
+          <div>
+            <h1>全局驾驶舱</h1>
+            <p class="subtitle">实时汇总服务态势、主机与 Go Runtime 指标、MCP 分时趋势与运维事件流</p>
+          </div>
+          <div class="heading-controls">
+            <label class="inline-label">观测窗口
+              <select id="overview-window" aria-label="驾驶舱观测窗口">
+                <option value="15m">最近 15 分钟</option>
+                <option value="1h">最近 1 小时</option>
+                <option value="6h">最近 6 小时</option>
+                <option value="24h" selected>最近 24 小时</option>
+                <option value="7d">最近 7 天</option>
+              </select>
+            </label>
+            <button id="layout-reset" type="button" class="ghost-btn">恢复默认布局</button>
+            <button id="overview-refresh" type="button" class="primary">刷新</button>
+          </div>
+        </div>
+
+        <div id="hero-kpis" class="kpi-grid">
+          <article id="kpi-services" class="kpi-card" data-tone="neutral">
+            <div class="kpi-head"><span>服务进程态势</span><span id="kpi-services-badge" class="badge">待采样</span></div>
+            <strong id="kpi-services-value" class="kpi-value">—</strong>
+            <div class="kpi-foot">
+              <span id="kpi-services-sub">正在读取进程目录…</span>
+              <button id="kpi-jump-abnormal" type="button" class="link-btn" hidden>筛选异常 →</button>
+            </div>
+          </article>
+          <article id="kpi-calls" class="kpi-card" data-tone="cyan">
+            <div class="kpi-head"><span>MCP 窗口调用</span><span id="kpi-audit-badge" class="badge">审计待检</span></div>
+            <strong id="kpi-calls-value" class="kpi-value">—</strong>
+            <div class="kpi-foot"><span id="kpi-calls-sub">按所选时间窗口汇总</span></div>
+          </article>
+          <article id="kpi-success" class="kpi-card" data-tone="neutral">
+            <div class="kpi-head"><span>调用成功率</span><span id="kpi-disabled-badge" class="badge">停用 0</span></div>
+            <strong id="kpi-success-value" class="kpi-value">—</strong>
+            <div class="kpi-foot"><span id="kpi-success-sub">零调用时不计比率</span></div>
+          </article>
+          <article id="kpi-latency" class="kpi-card" data-tone="violet">
+            <div class="kpi-head"><span>P95 响应耗时</span><span id="kpi-pct-badge" class="badge">最近秩</span></div>
+            <strong id="kpi-latency-value" class="kpi-value">—</strong>
+            <div class="kpi-foot"><span id="kpi-latency-sub">P50 — · P99 —</span></div>
+          </article>
+        </div>
+
+        <div id="cockpit-grid" class="cockpit-grid">
+          <article class="panel cockpit-card span-7" data-card-id="calls-trend">
+            <div class="panel-head">
+              <div>
+                <h2>MCP 请求与错误分时趋势</h2>
+                <p id="overview-series-summary" class="chart-summary">正在加载分时序列…</p>
+              </div>
+              <div class="card-order-btns">
+                <button type="button" class="icon-btn card-up" data-move="-1" aria-label="上移趋势卡片">↑</button>
+                <button type="button" class="icon-btn card-down" data-move="1" aria-label="下移趋势卡片">↓</button>
+              </div>
+            </div>
+            <div id="overview-series-chart" class="chart-box" role="img" aria-label="MCP 请求与错误趋势图"></div>
+          </article>
+
+          <article class="panel cockpit-card span-5" data-card-id="resource-telemetry">
+            <div class="panel-head">
+              <div>
+                <h2>主机与自身资源遥测</h2>
+                <p id="overview-monitor-summary" class="chart-summary">正在检查采集器…</p>
+              </div>
+              <div class="card-order-btns">
+                <select id="monitor-metric-select" aria-label="资源趋势指标">
+                  <option value="host:cpu_pct">主机 CPU (%)</option>
+                  <option value="host:memory_used_bytes">主机内存使用</option>
+                  <option value="self:goroutines">MCP Goroutines</option>
+                  <option value="self:heap_bytes">MCP Heap 内存</option>
+                  <option value="self:http_qps">MCP HTTP QPS</option>
+                </select>
+                <button type="button" class="icon-btn card-up" data-move="-1" aria-label="上移资源卡片">↑</button>
+                <button type="button" class="icon-btn card-down" data-move="1" aria-label="下移资源卡片">↓</button>
+              </div>
+            </div>
+            <div id="overview-monitor-gauges" class="gauges-row"></div>
+            <div id="overview-monitor-chart" class="chart-box chart-box-compact" role="img" aria-label="资源历史曲线"></div>
+            <dl id="overview-self-metrics" class="mini-metrics"></dl>
+          </article>
+
+          <article class="panel cockpit-card span-7" data-card-id="service-matrix">
+            <div class="panel-head">
+              <div>
+                <h2>服务健康矩阵</h2>
+                <p class="chart-summary">点击任意服务或进程打开资源曲线、版本与日志关联抽屉</p>
+              </div>
+              <div class="card-order-btns">
+                <button type="button" class="icon-btn card-up" data-move="-1" aria-label="上移服务矩阵卡片">↑</button>
+                <button type="button" class="icon-btn card-down" data-move="1" aria-label="下移服务矩阵卡片">↓</button>
+              </div>
+            </div>
+            <div id="overview-service-matrix" class="service-matrix"></div>
+          </article>
+
+          <article class="panel cockpit-card span-5" data-card-id="live-events">
+            <div class="panel-head">
+              <div>
+                <h2>实时事件流</h2>
+                <p id="events-gap-banner" class="chart-summary">进程内有界环形缓冲（最近 1,000 条脱敏事件）</p>
+              </div>
+              <div class="card-order-btns">
+                <button type="button" class="icon-btn card-up" data-move="-1" aria-label="上移事件流卡片">↑</button>
+                <button type="button" class="icon-btn card-down" data-move="1" aria-label="下移事件流卡片">↓</button>
+              </div>
+            </div>
+            <ul id="overview-events" class="event-stream" aria-label="实时运维事件"></ul>
+          </article>
+
+          <article class="panel cockpit-card span-12" data-card-id="system-meta">
+            <div class="panel-head">
+              <h2>运行时、热配置与 Flow 触发记录</h2>
+              <div class="card-order-btns">
+                <button type="button" class="icon-btn card-up" data-move="-1" aria-label="上移运行时卡片">↑</button>
+                <button type="button" class="icon-btn card-down" data-move="1" aria-label="下移运行时卡片">↓</button>
+              </div>
+            </div>
+            <dl id="runtime" class="metrics"></dl>
+            <div class="overview-panels">
+              <div>
+                <h3>配置状态</h3>
+                <dl id="overview-config" class="metrics"></dl>
+              </div>
+              <div>
+                <h3>调用审计队列</h3>
+                <dl id="audit-stats" class="metrics"></dl>
+              </div>
+            </div>
+            <h3>Flow 触发记录</h3>
+            <p class="notice">“已受理”仅表示云效 Flow 接受了触发请求，不代表流水线终态。</p>
+            <div id="flow-history" class="table-frame" tabindex="0" role="region" aria-label="Flow 触发记录"></div>
+          </article>
+        </div>
+      </section>
+
+      <section id="services" hidden>
+        <div class="section-heading">
+          <div>
+            <h1>服务与运维中心</h1>
+            <p class="subtitle">只读观测范围与重启操作白名单严格隔离；点击进程可查看单进程历史资源与关联日志</p>
+          </div>
+          <button id="services-refresh" type="button" class="primary">刷新</button>
+        </div>
+
+        <div id="services-filter-bar" class="filter-bar">
+          <label>状态筛选
+            <select id="service-filter-state">
+              <option value="all">全部状态</option>
+              <option value="abnormal">仅异常 / 未知 / 非预期停止</option>
+              <option value="running">仅运行中 (RUNNING)</option>
+              <option value="expected_stopped">预期停止</option>
+              <option value="unknown">未知 (UNKNOWN)</option>
+            </select>
+          </label>
+          <label>分组筛选
+            <select id="service-filter-group">
+              <option value="all">全部分组</option>
+              <option value="http">HTTP</option>
+              <option value="rpc">RPC</option>
+              <option value="cmd">CMD</option>
+              <option value="other">其他</option>
+            </select>
+          </label>
+          <label class="grow-field">进程检索
+            <input id="service-filter-query" type="search" placeholder="输入服务或进程关键字…">
+          </label>
+        </div>
+
+        <div id="services-cards" class="service-matrix"></div>
+
+        <h2>服务进程明细</h2>
+        <div id="service-status" class="table-frame" tabindex="0" role="region" aria-label="服务进程状态"></div>
+
+        <h2>运行时版本</h2>
+        <div id="service-runtime" class="table-frame" tabindex="0" role="region" aria-label="运行时版本"></div>
+
+        <div class="ops-split">
+          <div class="panel">
+            <h2 id="logs-heading">进程日志工作台</h2>
+            <form id="logs-filter">
+              <label class="grow-field">日志目标<select name="target" id="log-target" required></select></label>
+              <label>尾读行数<input name="lines" type="number" min="10" max="200" value="100" required></label>
+              <button type="submit" class="primary">读取</button>
+            </form>
+            <p id="logs-status" role="status"></p>
+            <div id="logs-output"></div>
+          </div>
+
+          <div class="panel ops-actions-panel">
+            <h2>云效 Flow 发布</h2>
+            <form id="flow-form">
+              <label>服务<select name="service" id="flow-service" required></select></label>
+              <label class="grow-field">进程选择器（逗号分隔）<input name="processes" placeholder="如 http, rpc"></label>
+              <button type="submit">预演</button>
+              <button id="flow-start" type="button" class="primary" hidden disabled>触发 Flow</button>
+            </form>
+            <pre id="flow-plan" hidden></pre>
+            <p id="flow-status" role="status"></p>
+
+            <div id="restart-panel" hidden>
+              <h2>重启业务进程（受控白名单）</h2>
+              <form id="restart-form">
+                <label>服务<select name="service" id="restart-service" required></select></label>
+                <label class="wide-field">进程（多选）<select name="processes" id="restart-targets" multiple size="4" required></select></label>
+                <button id="restart-submit" type="submit" class="primary">重启选中进程</button>
+              </form>
+              <p id="restart-status" role="status"></p>
+            </div>
+          </div>
+        </div>
+
+        <h2>运维审计</h2>
+        <div id="ops-audit" class="table-frame" tabindex="0" role="region" aria-label="运维审计"></div>
+        <button id="ops-audit-next" type="button" hidden>更早操作</button>
+      </section>
+
+      <section id="config" hidden>
+        <div class="section-heading">
+          <div>
+            <h1>配置中心</h1>
+            <p class="subtitle">启动基线、已发布版本与实际生效快照三方比对，支持可视 TestBot 号段构建与回滚前 Diff 预览</p>
+          </div>
+          <button id="config-refresh" type="button" class="primary">刷新</button>
+        </div>
+
+        <dl id="config-state" class="metrics"></dl>
+        <p id="config-unavailable" class="notice" hidden></p>
+
+        <h2>启动基线 · 已发布 · 实际生效 三方对照</h2>
+        <div id="config-tri-compare" class="table-frame" tabindex="0" role="region" aria-label="配置三方对照"></div>
+
+        <form id="publish" class="panel config-editor" hidden>
+          <div class="panel-head">
+            <div>
+              <h2>编辑并发布新版本</h2>
+              <p id="config-validation-badge" class="chart-summary">草稿尚未校验 · 修改任一字段后需重新校验</p>
+            </div>
+          </div>
+
+          <div class="config-fields-grid">
+            <label>直连 MySQL 返回行数上限 (1–500)
+              <input name="maxRows" type="number" min="1" step="1" required>
+            </label>
+            <label>Redis 返回条目上限 (1–500)
+              <input name="redisMaxItems" type="number" min="1" max="500" required>
+            </label>
+            <label>只读 API 超时（秒，1–12）
+              <input name="apiTimeout" type="number" min="1" max="12" required>
+            </label>
+            <label>只读 API 响应上限（KB，16–2048）
+              <input name="apiMaxKB" type="number" min="16" max="2048" required>
+            </label>
+            <label class="wide-field">维护停用工具（get_mcp_info 始终保留启用）
+              <select name="disabledTools" multiple size="5"></select>
+            </label>
+          </div>
+
+          <fieldset id="ranges-builder" class="ranges-fieldset">
+            <legend>TestBot 预留号段策略（不影响独立 login_mobiles 名单登录）</legend>
+            <div class="ranges-toolbar">
+              <div class="ranges-modes" role="radiogroup" aria-label="TestBot 号段策略">
+                <label class="radio-chip"><input type="radio" id="ranges-mode-inherit" name="rangesMode" value="inherit" checked>沿用启动配置 (null)</label>
+                <label class="radio-chip"><input type="radio" id="ranges-mode-disable" name="rangesMode" value="disable">停用全部预留号段 ([])</label>
+                <label class="radio-chip"><input type="radio" id="ranges-mode-custom" name="rangesMode" value="custom">自定义替换号段</label>
+              </div>
+              <div class="ranges-meta">
+                <span id="ranges-coverage" class="badge">沿用启动配置</span>
+                <button id="ranges-toggle-json" type="button" class="ghost-btn">切换高级 JSON</button>
+              </div>
+            </div>
+
+            <div id="ranges-visual-panel" hidden>
+              <div id="ranges-rows" class="ranges-rows"></div>
+              <button id="ranges-add-row" type="button" class="ghost-btn">+ 新增预留号段</button>
+            </div>
+
+            <div id="ranges-json-panel" class="wide-field" hidden>
+              <label class="wide-field">高级 JSON（严格拒绝重复键、未知字段、0 开头前缀、重叠区间与超过 100 个号码）
+                <textarea name="testbotRanges" rows="4" spellcheck="false" aria-describedby="ranges-note"></textarea>
+                <span id="ranges-note">null 使用启动号段，[] 停用预留号段；示例前缀须替换为已授权测试预留号段。</span>
+              </label>
+            </div>
+            <p id="ranges-error" class="inline-error" role="status"></p>
+          </fieldset>
+
+          <div class="diff-preview-box">
+            <h3>待发布草稿 vs 当前发布版本 Diff</h3>
+            <div id="config-draft-diff" class="diff-list"></div>
+          </div>
+
+          <div class="editor-actions">
+            <button id="validate" type="button">校验草稿</button>
+            <button type="submit" class="primary">发布新版本</button>
+          </div>
         </form>
-        <p id="restart-status" role="status"></p>
+
+        <p id="config-message" role="status"></p>
+
+        <h2>配置版本历史</h2>
+        <div id="versions" class="table-frame" tabindex="0" role="region" aria-label="配置版本"></div>
+        <button id="versions-next" type="button" hidden>更早版本</button>
+
+        <h2>管理审计</h2>
+        <div id="admin-audit" class="table-frame" tabindex="0" role="region" aria-label="管理审计"></div>
+        <button id="admin-audit-next" type="button" hidden>更早操作</button>
+      </section>
+
+      <section id="calls" hidden>
+        <div class="section-heading">
+          <div>
+            <h1>调用观测中心</h1>
+            <p class="subtitle">分时趋势、最近秩 P50/P95/P99 分位、时段调用热力矩阵与慢调用榜单；点击热力格自动定位同窗明细</p>
+          </div>
+        </div>
+
+        <form id="stats-filter" class="filter-bar">
+          <label>统计窗口
+            <select name="window">
+              <option value="0.25">最近 15 分钟</option>
+              <option value="1">最近 1 小时</option>
+              <option value="6">最近 6 小时</option>
+              <option value="24" selected>最近 24 小时</option>
+              <option value="168">最近 7 天</option>
+              <option value="720">最近 30 天</option>
+            </select>
+          </label>
+          <label>序列工具过滤
+            <input name="seriesTool" id="series-tool-filter" maxlength="96" placeholder="可选，精确工具名">
+          </label>
+          <label>序列身份过滤
+            <input name="seriesActor" id="series-actor-filter" maxlength="128" placeholder="可选，Token 名">
+          </label>
+          <button type="submit" class="primary">刷新统计</button>
+        </form>
+
+        <dl id="calls-totals" class="metrics"></dl>
+        <dl id="calls-percentiles" class="metrics metrics-compact"></dl>
+
+        <div class="calls-visual-grid">
+          <article class="panel">
+            <h2>分时调用量与 P95 延迟曲线</h2>
+            <p id="calls-series-summary" class="chart-summary">正在加载分时统计…</p>
+            <div id="calls-series-chart" class="chart-box" role="img" aria-label="调用分时与延迟图"></div>
+          </article>
+
+          <article class="panel">
+            <h2>时段调用热力矩阵（点击格子筛选同窗明细）</h2>
+            <p id="calls-heatmap-summary" class="chart-summary">每个色块对应一个 UTC 对齐时间桶</p>
+            <div id="calls-heatmap" class="heatmap-grid" role="group" aria-label="调用时段热力图"></div>
+          </article>
+        </div>
+
+        <div class="calls-visual-grid">
+          <div class="ranking-panel">
+            <h2>工具调用量 Top 5</h2>
+            <p id="calls-stats-status" role="status"></p>
+            <ol id="calls-ranking"></ol>
+          </div>
+
+          <div class="panel">
+            <h2>慢调用 Top 20（仅脱敏元数据，不含调用参数）</h2>
+            <div id="calls-slow-list" class="table-frame" tabindex="0" role="region" aria-label="慢调用排行"></div>
+          </div>
+        </div>
+
+        <h2>按工具聚合</h2>
+        <div id="calls-by-tool" class="table-frame" tabindex="0" role="region" aria-label="按工具统计"></div>
+
+        <h2>按调用身份聚合</h2>
+        <div id="calls-by-actor" class="table-frame" tabindex="0" role="region" aria-label="按调用身份统计"></div>
+
+        <h2 id="calls-detail-heading">调用明细</h2>
+        <form id="calls-filter" class="filter-bar">
+          <label>起始时间（本地）<input name="from" id="calls-from-input" type="datetime-local"></label>
+          <label>截止时间（本地）<input name="to" id="calls-to-input" type="datetime-local"></label>
+          <label>工具<input name="tool" id="calls-tool-input" maxlength="96"></label>
+          <label>调用身份<input name="actor" id="calls-actor-input" maxlength="128"></label>
+          <label>结果<select name="outcome">
+            <option value="">全部</option>
+            <option value="success">成功</option>
+            <option value="tool_error">工具错误</option>
+            <option value="protocol_error">协议或参数错误</option>
+            <option value="disabled">维护停用</option>
+          </select></label>
+          <button type="submit" class="primary">筛选</button>
+        </form>
+        <p class="notice">默认查询最近 24 小时。身份表示 MCP Token 的配置名。</p>
+        <p id="calls-status" role="status"></p>
+        <div id="calls-list" class="table-frame" tabindex="0" role="region" aria-label="调用明细"></div>
+        <button id="calls-next" type="button" hidden>更早记录</button>
+      </section>
+
+      <section id="health" hidden>
+        <div class="section-heading">
+          <div>
+            <h1>系统自检</h1>
+            <p class="subtitle">各下游模块连接性、只读采集器状态与审计队列健康度</p>
+          </div>
+          <button id="health-refresh" type="button" class="primary">重新检测</button>
+        </div>
+        <dl id="health-summary" class="metrics"></dl>
+        <h2>模块探针明细</h2>
+        <div id="health-modules" class="table-frame" tabindex="0" role="region" aria-label="系统自检结果"></div>
+      </section>
+    </main>
+  </div>
+
+  <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+  <aside id="service-drawer" class="drawer" role="dialog" aria-modal="false" aria-labelledby="drawer-title" hidden>
+    <div class="drawer-head">
+      <div>
+        <span id="drawer-service-tag" class="badge">服务</span>
+        <h2 id="drawer-title">进程详情</h2>
       </div>
-      <h2>运维审计</h2>
-      <div id="ops-audit" class="table-frame" tabindex="0" role="region" aria-label="运维审计"></div>
-      <button id="ops-audit-next" hidden>更早操作</button>
-    </section>
-    <section id="config" hidden>
-      <div class="section-heading"><h1>配置管理</h1><button id="config-refresh">刷新</button></div>
-      <dl id="config-state" class="metrics"></dl>
-      <p id="config-unavailable" class="notice" hidden></p>
-      <form id="publish" hidden>
-        <label>直连 MySQL 返回行数上限<input name="maxRows" type="number" min="1" step="1" required></label>
-        <label>Redis 返回条目上限<input name="redisMaxItems" type="number" min="1" max="500" required></label>
-        <label>只读 API 超时（秒）<input name="apiTimeout" type="number" min="1" max="12" required></label>
-        <label>只读 API 响应上限（KB）<input name="apiMaxKB" type="number" min="16" max="2048" required></label>
-        <label>停用工具<select name="disabledTools" multiple size="5"></select></label>
-        <label class="wide-field">TestBot 号段（JSON）
-          <textarea name="testbotRanges" rows="3" spellcheck="false" aria-describedby="ranges-note"></textarea>
-          <span id="ranges-note">null 使用启动号段，[] 停用预留号段。</span>
-        </label>
-        <button id="validate" type="button">校验</button>
-        <button type="submit" class="primary">发布</button>
-      </form>
-      <p id="config-message" role="status"></p>
-      <h2>配置版本</h2>
-      <div id="versions" class="table-frame" tabindex="0" role="region" aria-label="配置版本"></div>
-      <button id="versions-next" hidden>更早版本</button>
-      <h2>管理审计</h2>
-      <div id="admin-audit" class="table-frame" tabindex="0" role="region" aria-label="管理审计"></div>
-      <button id="admin-audit-next" hidden>更早操作</button>
-    </section>
-    <section id="calls" hidden>
-      <div class="section-heading"><h1>调用观测</h1></div>
-      <form id="stats-filter">
-        <label>统计窗口<select name="window">
-          <option value="1">最近 1 小时</option><option value="24" selected>最近 24 小时</option>
-          <option value="168">最近 7 天</option><option value="720">最近 30 天</option>
-        </select></label>
-        <button type="submit">刷新统计</button>
-      </form>
-      <dl id="calls-totals" class="metrics"></dl>
-      <div class="ranking-panel">
-        <h2>工具调用量排行</h2>
-        <p id="calls-stats-status" role="status"></p>
-        <ol id="calls-ranking"></ol>
+      <button id="drawer-close" type="button" class="ghost-btn" aria-label="关闭进程详情抽屉">关闭 ✕</button>
+    </div>
+    <dl id="drawer-meta" class="mini-metrics"></dl>
+    <div class="drawer-section">
+      <div class="panel-head">
+        <h3>单进程资源历史曲线</h3>
+        <select id="drawer-window" aria-label="抽屉历史窗口">
+          <option value="15m" selected>15 分钟</option>
+          <option value="1h">1 小时</option>
+          <option value="6h">6 小时</option>
+        </select>
       </div>
-      <h2>按工具</h2>
-      <div id="calls-by-tool" class="table-frame" tabindex="0" role="region" aria-label="按工具统计"></div>
-      <h2>按调用身份</h2>
-      <div id="calls-by-actor" class="table-frame" tabindex="0" role="region" aria-label="按调用身份统计"></div>
-      <h2>调用明细</h2>
-      <form id="calls-filter">
-        <label>起始时间（本地）<input name="from" type="datetime-local"></label>
-        <label>截止时间（本地）<input name="to" type="datetime-local"></label>
-        <label>工具<input name="tool" maxlength="96"></label>
-        <label>调用身份<input name="actor" maxlength="128"></label>
-        <label>结果<select name="outcome">
-          <option value="">全部</option>
-          <option value="success">成功</option>
-          <option value="tool_error">工具错误</option>
-          <option value="protocol_error">协议或参数错误</option>
-          <option value="disabled">维护停用</option>
-        </select></label>
-        <button type="submit" class="primary">筛选</button>
-      </form>
-      <p class="notice">默认查询最近 24 小时。身份表示 MCP Token 的配置名。</p>
-      <p id="calls-status" role="status"></p>
-      <div id="calls-list" class="table-frame" tabindex="0" role="region" aria-label="调用明细"></div>
-      <button id="calls-next" hidden>更早记录</button>
-    </section>
-    <section id="health" hidden>
-      <div class="section-heading"><h1>系统自检</h1><button id="health-refresh">重新检测</button></div>
-      <div id="health-modules" class="table-frame" tabindex="0" role="region" aria-label="系统自检结果"></div>
-    </section>
-  </main>
+      <p id="drawer-chart-summary" class="chart-summary">正在读取进程历史曲线…</p>
+      <div id="drawer-chart" class="chart-box chart-box-compact" role="img" aria-label="单进程 CPU 与内存曲线"></div>
+    </div>
+    <div class="drawer-section">
+      <h3>运行时版本与构建信息</h3>
+      <dl id="drawer-runtime" class="mini-metrics"></dl>
+    </div>
+    <div class="drawer-actions">
+      <button id="drawer-jump-logs" type="button" class="primary">查看关联进程日志</button>
+    </div>
+  </aside>
+
+  <div id="cmdk-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="cmdk-title" hidden>
+    <div class="cmdk-panel">
+      <div class="cmdk-header">
+        <strong id="cmdk-title">快速跳转与只读检索</strong>
+        <button id="cmdk-close" type="button" class="ghost-btn">ESC</button>
+      </div>
+      <input id="cmdk-input" type="search" placeholder="搜索页面、服务进程或 MCP 工具（回车跳转，仅只读动作）…" autocomplete="off">
+      <ul id="cmdk-list" class="cmdk-list" role="listbox" aria-label="快速跳转候选"></ul>
+    </div>
+  </div>
 </body>
 </html>

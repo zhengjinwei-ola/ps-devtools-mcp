@@ -160,6 +160,42 @@ func TestLocalMySQLAdminStore(t *testing.T) {
 		len(stats.ByTool) != 1 || len(stats.ByActor) != 1 {
 		t.Fatalf("call stats: %+v err=%v", stats, err)
 	}
+	series, err := store.callSeriesAt(ctx, CallSeriesFilter{Window: "15m", Tool: "query_test_db", Actor: "local"}, now.Add(time.Second))
+	if err != nil || series.Total.Total != stats.Total.Count || series.Total.Success != stats.Total.Success ||
+		series.Total.Disabled != 1 || series.Total.ToolError != 1 || series.PercentileState != "exact" ||
+		series.Total.P50MS == nil || *series.Total.P50MS != 20 || series.Total.P95MS == nil || *series.Total.P95MS != 30 ||
+		len(series.SlowCalls) != 3 || series.SlowCalls[0].DurationMS != 30 {
+		t.Fatalf("call series reconciliation failed: %+v err=%v", series, err)
+	}
+	explainRows, err := root.QueryContext(ctx,
+		`EXPLAIN SELECT TIMESTAMPDIFF(SECOND, '1970-01-01 00:00:00', started_at) DIV 15 AS bucket_idx, outcome, COUNT(*)
+		FROM config.ps_devtools_mcp_calls WHERE started_at >= ? AND started_at < ? GROUP BY bucket_idx, outcome`,
+		now.Add(-15*time.Minute), now.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer explainRows.Close()
+	cols, err := explainRows.Columns()
+	if err != nil || !explainRows.Next() {
+		t.Fatalf("explain columns/rows: cols=%v err=%v", cols, err)
+	}
+	vals := make([]sql.RawBytes, len(cols))
+	ptrs := make([]any, len(cols))
+	for i := range vals {
+		ptrs[i] = &vals[i]
+	}
+	if err := explainRows.Scan(ptrs...); err != nil {
+		t.Fatal(err)
+	}
+	usedTimeIndex := false
+	for i, col := range cols {
+		if (col == "key" || col == "possible_keys") && string(vals[i]) == "idx_mcp_calls_time" {
+			usedTimeIndex = true
+		}
+	}
+	if !usedTimeIndex {
+		t.Fatalf("expected idx_mcp_calls_time in EXPLAIN, got cols=%v", cols)
+	}
 }
 
 func openMySQLFixture(t *testing.T, ctx context.Context, key, user string) (*sql.DB, string) {

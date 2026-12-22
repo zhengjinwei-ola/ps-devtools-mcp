@@ -43,6 +43,8 @@ test ! -e configs/admin-console.json && test ! -L configs/admin-console.json &&
 
 调用审计按进程统计丢弃和写入失败。仅记录 HTTP 已鉴权且进入 SDK 工具分发的调用。共享 MCP token 记录的是配置名。调用记录默认显示最近 24 小时，保留清理以 30 天为阈值并分批执行。计数随进程重启归零。部署概览的 Flow 已受理状态只表示触发请求已受理。
 
+`GET /api/calls/series` 按 `15m`、`1h`、`6h`、`24h`、`7d` 窗口返回 UTC 对齐分时桶、同一只读快照内的最近秩 `P50`/`P95`/`P99`（超过 10,000 条样本时省略分位并标记 `sample_limit_exceeded`）以及最多 20 条脱敏慢调用元数据，同筛选条件缓存 15 秒并合并并发请求。`GET /api/events` 提供进程内有界（最多 1,000 条）脱敏事件流与重启/淘汰断点标记。配置中心提供启动基线、已发布版本与实际生效快照三方对照、可视 TestBot 预留号段构建器（严格拒绝重复 JSON 键、未知字段、重叠与超 100 号码）以及发布/回滚前逐字段 Diff 预览。
+
 ## 隔离验收
 
 `node --test scripts/test-admin-paths.cjs` 校验根路径和子路径下的静态资源、API、分页及写请求路径，无需额外 npm 依赖。

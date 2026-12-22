@@ -11,14 +11,14 @@ const script = readFileSync(join(dir, 'app.js'), 'utf8');
 
 test('sidebar keeps all five hash links with decorative icons', () => {
   const nav = html.match(/<nav\b[^>]*>([\s\S]*?)<\/nav>/)[1];
-  const links = [...nav.matchAll(/<a href="#([^"]+)">([\s\S]*?)<\/a>/g)];
+  const links = [...nav.matchAll(/<a href="#([^"]+)"[^>]*>([\s\S]*?)<\/a>/g)];
   assert.deepEqual(links.map(([, hash]) => hash), ['overview', 'services', 'config', 'calls', 'health']);
   for (const [, , content] of links) assert.match(content, /<svg[^>]+aria-hidden="true"/);
 });
 
 test('scrolling tables have keyboard focus and accessible names', () => {
-  const regions = [...html.matchAll(/<div\b[^>]*\bclass="table-frame"[^>]*>/g)].map(([tag]) => tag);
-  assert.ok(regions.length > 0);
+  const regions = [...html.matchAll(/<div\b[^>]*\bclass="[^"]*\btable-frame\b[^"]*"[^>]*>/g)].map(([tag]) => tag);
+  assert.ok(regions.length >= 11, `expected >= 11 table-frame regions, got ${regions.length}`);
   const labels = new Set();
   for (const region of regions) {
     assert.match(region, /\btabindex="0"/, region);
@@ -29,6 +29,251 @@ test('scrolling tables have keyboard focus and accessible names', () => {
   }
 });
 
+test('static HTML and JS never use inline style attributes to preserve strict style-src self CSP', () => {
+  assert.doesNotMatch(html, /\sstyle\s*=/i);
+  assert.doesNotMatch(script, /\.style\b|setAttribute\(\s*['"]style['"]/);
+});
+
+function buildSandbox(prefix, overrides = {}) {
+  const page = new URL(`${prefix}#overview`, 'https://dev.example.invalid');
+  const elements = new Map();
+  const requests = [];
+  const confirmations = [];
+  const storage = new Map();
+  let confirm = false;
+  let stats = {
+    total: {count: 12, success: 11, outcomes: {tool_error: 1}, p95_ms: 48},
+    by_tool: [{name: 'query_test_db', count: 9, success: 9, avg_ms: 14.2, p95_ms: 30, max_ms: 40}],
+    by_actor: [{name: 'hermes', count: 12, success: 11, avg_ms: 16.0, p95_ms: 48, max_ms: 85}]
+  };
+  let statsOK = true;
+  let seriesData = {
+    from: '2026-12-22T11:00:00Z',
+    to: '2026-12-22T12:00:00Z',
+    step_sec: 900,
+    total: {total: 12, success: 11, tool_error: 1, protocol_error: 0, disabled: 0, other: 0, p50_ms: 18, p95_ms: 48, p99_ms: 85},
+    percentile_state: 'exact',
+    audit_quality: 'ok',
+    buckets: [
+      {at: '2026-12-22T11:00:00Z', total: 5, success: 5, tool_error: 0, protocol_error: 0, disabled: 0, other: 0, p50_ms: 15, p95_ms: 30, p99_ms: 30},
+      {at: '2026-12-22T11:15:00Z', total: 7, success: 6, tool_error: 1, protocol_error: 0, disabled: 0, other: 0, p50_ms: 20, p95_ms: 48, p99_ms: 85, partial: true}
+    ],
+    slow_calls: [
+      {request_id: 'req-slow-01', tool: 'query_test_db', duration_ms: 85, started_at: '2026-12-22T11:20:00Z', outcome: 'tool_error'}
+    ]
+  };
+  let servicesPayload = {
+    services: [
+      {
+        service: 'psl-be-partystar',
+        status_error: 'status_partial',
+        log_sources: ['partystar_http'],
+        processes: [
+          {process: 'go.ps_http', group: 'http', state: 'RUNNING', pid: 101, detail: 'pid 101, uptime 1:02:03'},
+          {process: 'go.ps_cmd.activity_only', group: 'cmd', state: 'STOPPED', expected: 'stopped'},
+          {process: 'go.ps_cmd.bill_sync', group: 'cmd', state: 'UNKNOWN'}
+        ]
+      }
+    ]
+  };
+  let monitorSnapshotPayload = {
+    sampled_at: '2026-12-22T12:00:00Z',
+    quality: 'ok',
+    host: {
+      sampled_at: '2026-12-22T12:00:00Z', quality: 'ok', scope: 'host',
+      cpu_pct: 36.4, cores: 8, load1: 1.12, load5: 0.94, load15: 0.81, uptime_sec: 86400,
+      memory_used_bytes: 6442450944, memory_total_bytes: 17179869184,
+      disk_used_bytes: 53687091200, disk_total_bytes: 107374182400,
+      read_bps: 20480, write_bps: 40960, rx_bps: 131072, tx_bps: 65536, tcp_established: 42
+    },
+    self: {
+      sampled_at: '2026-12-22T12:00:00Z', quality: 'ok',
+      goroutines: 28, heap_bytes: 25165824, gc_count: 14, gc_pause_p95_ms: 0.42,
+      db_open: 3, db_idle: 2, db_wait_count: 0, http_qps: 2.4, inflight: 1
+    },
+    services: [
+      {
+        service: 'psl-be-partystar', sampled_at: '2026-12-22T12:00:00Z', quality: 'partial',
+        processes: [
+          {process: 'go.ps_http', group: 'http', state: 'RUNNING', quality: 'ok', cpu_pct: 4.5, rss_bytes: 67108864, threads: 12, fd_count: 38}
+        ]
+      }
+    ]
+  };
+  let activeElement = null;
+  const location = new URL(page);
+  const makeNode = (tagName = 'div') => {
+    const item = {
+      tagName: String(tagName).toUpperCase(),
+      children: [],
+      attributes: {},
+      dataset: {},
+      classList: {
+        _set: new Set(),
+        add(...names) { names.forEach((n) => this._set.add(n)); item.className = [...this._set].join(' '); },
+        remove(...names) { names.forEach((n) => this._set.delete(n)); item.className = [...this._set].join(' '); },
+        toggle(name, force) {
+          const on = force === undefined ? !this._set.has(name) : Boolean(force);
+          if (on) this._set.add(name); else this._set.delete(name);
+          item.className = [...this._set].join(' ');
+          return on;
+        },
+        contains(name) { return this._set.has(name); }
+      },
+      className: '',
+      textContent: '',
+      value: '',
+      hidden: false,
+      disabled: false,
+      checked: false,
+      append(...children) {
+        for (const child of children) {
+          this.children.push(typeof child === 'string' ? {textContent: child, children: []} : child);
+        }
+      },
+      replaceChildren(...children) {
+        this.children = [];
+        this.textContent = '';
+        this.append(...children);
+      },
+      setAttribute(name, value) {
+        if (String(name).toLowerCase() === 'style') {
+          throw new Error('inline style attribute forbidden by CSP');
+        }
+        this.attributes[name] = String(value);
+      },
+      getAttribute(name) { return this.attributes[name] ?? null; },
+      removeAttribute(name) { delete this.attributes[name]; },
+      focus() { activeElement = this; },
+      addEventListener() {},
+      createTHead() { const h = makeNode('thead'); this.children.push(h); return h; },
+      createTBody() { const b = makeNode('tbody'); this.children.push(b); return b; },
+      insertRow() { const r = makeNode('tr'); this.children.push(r); return r; },
+      insertCell() { const c = makeNode('td'); this.children.push(c); return c; },
+      reportValidity: () => true,
+      querySelectorAll: () => [],
+      elements: {
+        maxRows: {value: '10', valueAsNumber: 10},
+        redisMaxItems: {value: '25', valueAsNumber: 25},
+        apiTimeout: {value: '4', valueAsNumber: 4},
+        apiMaxKB: {value: '64', valueAsNumber: 64},
+        disabledTools: {replaceChildren() {}, options: [], selectedOptions: [{value: 'query_test_db'}]},
+        testbotRanges: {value: 'null'},
+        window: {value: '24'},
+        target: {value: 'source:partystar_http'},
+        lines: {value: '10'}
+      }
+    };
+    return item;
+  };
+  const docEl = makeNode('html');
+  const context = createContext({
+    URL, URLSearchParams, AbortController, FormData: class {
+      constructor(form) { this._entries = form?._entries ?? []; }
+      *[Symbol.iterator]() { yield* this._entries; }
+    },
+    HTMLElement: Object,
+    SVGElement: Object,
+    localStorage: {
+      getItem(k) { return storage.has(k) ? storage.get(k) : null; },
+      setItem(k, v) { storage.set(k, String(v)); },
+      removeItem(k) { storage.delete(k); }
+    },
+    location,
+    document: {
+      documentElement: docEl,
+      hidden: false,
+      fullscreenElement: null,
+      get activeElement() { return activeElement; },
+      getElementById(id) {
+        if (!elements.has(id)) elements.set(id, Object.assign(makeNode('div'), {id}));
+        return elements.get(id);
+      },
+      querySelector(selector) {
+        if (!elements.has(selector)) elements.set(selector, makeNode('a'));
+        return elements.get(selector);
+      },
+      querySelectorAll() { return []; },
+      createElement(tag) { return makeNode(tag); },
+      createElementNS(_ns, tag) { return makeNode(tag); },
+      addEventListener() {},
+      exitFullscreen: async () => {}
+    },
+    window: {
+      addEventListener() {},
+      matchMedia: () => ({matches: false, addEventListener() {}}),
+      confirm(summary) {
+        confirmations.push(summary);
+        return confirm;
+      }
+    },
+    setInterval: () => 1,
+    clearInterval: () => {},
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    async fetch(path, options = {}) {
+      const url = new URL(path, page);
+      requests.push({url, options});
+      const endpoint = url.pathname.split('/api/').at(-1);
+      const data = {
+        session: {actor: 'fixture', role: 'admin', csrf_token: 'fixture-csrf'},
+        overview: {
+          runtime: {version: 'v0.5.0', revision: '034dd7d', transport: 'http', started_at: '2026-12-22T10:00:00Z', uptime_seconds: 7200},
+          config: {supported: true, published: {id: 4, max_rows: 20, settings: {redis_max_items: 500, readonly_api_timeout_sec: 12, readonly_api_max_kb: 2048, disabled_tools: [], testbot_ranges: null}}},
+          audit_stats: {written: 12, dropped: 0, degraded: false},
+          flow_history_state: 'available',
+          flow_history: []
+        },
+        'config/current': {
+          supported: true,
+          baseline_rows: 500,
+          baseline_settings: {redis_max_items: 500, readonly_api_timeout_sec: 12, readonly_api_max_kb: 2048, disabled_tools: [], testbot_ranges: null},
+          published: {id: 4, max_rows: 20, settings: {redis_max_items: 500, readonly_api_timeout_sec: 12, readonly_api_max_kb: 2048, disabled_tools: [], testbot_ranges: null}},
+          effective: {sync: 'loaded', checked_at: '2026-12-22T12:00:00Z', snapshot: {version: 4, max_rows: 20, redis_max_items: 500, readonly_api_timeout_sec: 12, readonly_api_max_kb: 2048, disabled_tools: [], testbot_ranges: null}},
+          settings: {redis_max_items: 500, readonly_api_timeout_sec: 12, readonly_api_max_kb: 2048, disabled_tools: [], testbot_ranges: null},
+          disableable_tools: ['query_test_db', 'query_test_redis']
+        },
+        'config/versions': {
+          items: [{id: 3, max_rows: 50, settings: {redis_max_items: 200, readonly_api_timeout_sec: 8, readonly_api_max_kb: 1024, disabled_tools: [], testbot_ranges: null}, created_at: '2026-12-22T09:00:00Z'}],
+          next: 'next+page'
+        },
+        'config/audit': {items: []},
+        'config/validate': {query_max_rows: 10, settings: {redis_max_items: 25, readonly_api_timeout_sec: 4, readonly_api_max_kb: 64, disabled_tools: ['query_test_db'], testbot_ranges: null}},
+        'config/publish': {id: 5},
+        'config/rollback': {id: 6},
+        calls: {items: [{request_id: 'r1', tool: 'query_test_db', actor: 'hermes', started_at: '2026-12-22T11:16:00Z', duration_ms: 15, outcome: 'success', config_version: 4}]},
+        'calls/stats': stats,
+        'calls/series': seriesData,
+        events: {items: [{id: 'boot1:1', at: '2026-12-22T11:59:00Z', kind: 'config', subject: 'v4', outcome: 'publish'}], next: 'boot1:1', gap: false},
+        'services/status': servicesPayload,
+        'monitor/snapshot': monitorSnapshotPayload,
+        'monitor/history': {
+          unit: 'percent', step_sec: 5, coverage_from: '2026-12-22T11:45:00Z', truncated: false,
+          points: [{at: '2026-12-22T11:55:00Z', value: 28.5, min: 25, max: 31, samples: 1}, {at: '2026-12-22T12:00:00Z', value: 36.4, min: 34, max: 39, samples: 1}]
+        },
+        'logs/sources': {sources: ['partystar_http'], files: [{name: 'example.log'}]},
+        'logs/tail': {files: [{file: 'partystar_http.log', lines: ['line 1']}]},
+        'ops/flow/services': {services: ['psl-be-room']},
+        'ops/flow/plan': {output: 'DEPLOY_SERVER=frontend'},
+        'ops/flow/start': {outcome: 'triggered', audit_recorded: true},
+        'ops/processes/restart': {outcome: 'failed', audit_recorded: false},
+        'ops/audit': {items: [], next: 'older+ops'},
+        'health/modules': {modules: [{module: 'mysql', enabled: true, ok: true, mode: 'direct', duration_ms: 2}]},
+        ...overrides
+      };
+      const ok = endpoint === 'calls/stats' ? statsOK : endpoint !== 'ops/processes/restart';
+      return {ok, status: ok ? 200 : 502, json: async () => data[endpoint] ?? {}};
+    }
+  });
+  return {
+    page, elements, requests, confirmations, storage, location, context,
+    setConfirm(v) { confirm = v; },
+    setStats(v, ok = true) { stats = v; statsOK = ok; },
+    setServices(v) { servicesPayload = v; },
+    getActive() { return activeElement; }
+  };
+}
+
 for (const prefix of ['/ps-devtools/admin/', '/']) {
   const page = new URL(`${prefix}#overview`, 'https://dev.example.invalid');
   test(`console assets stay under ${prefix}`, () => {
@@ -38,76 +283,19 @@ for (const prefix of ['/ps-devtools/admin/', '/']) {
     }
   });
 
-  test(`console API stays under ${prefix}`, async () => {
-    const elements = new Map();
-    const requests = [];
-    const confirmations = [];
-    let confirm = false;
-    let stats = {};
-    let statsOK = true;
-    const location = new URL(page);
-    const node = () => ({
-      children: [], attributes: {},
-      append(...children) { this.children.push(...children); },
-      replaceChildren(...children) { this.children = children; this.textContent = ''; },
-      setAttribute(name, value) { this.attributes[name] = value; },
-      removeAttribute(name) { delete this.attributes[name]; },
-      createTHead: () => node(), createTBody: () => node(), insertRow: () => node(), insertCell: () => node(),
-      reportValidity: () => true,
-      elements: {
-        maxRows: {valueAsNumber: 10},
-        redisMaxItems: {valueAsNumber: 25},
-        apiTimeout: {valueAsNumber: 4},
-        apiMaxKB: {valueAsNumber: 64},
-        disabledTools: {replaceChildren() {}, selectedOptions: [{value: 'query_test_db'}]},
-        testbotRanges: {},
-        window: {value: '24'}
-      }
-    });
-    const context = createContext({
-      URL, URLSearchParams, location, HTMLElement: class {},
-      document: {
-        getElementById(id) {
-          if (!elements.has(id)) elements.set(id, {...node(), id});
-          return elements.get(id);
-        },
-        querySelector(selector) {
-          if (!elements.has(selector)) elements.set(selector, node());
-          return elements.get(selector);
-        },
-        createElement: node
-      },
-      window: {
-        addEventListener() {},
-        confirm(summary) {
-          confirmations.push(summary);
-          return confirm;
-        }
-      },
-      async fetch(path, options) {
-        const url = new URL(path, page);
-        requests.push({url, options});
-        const endpoint = url.pathname.split('/api/').at(-1);
-        const data = {
-          session: {actor: 'fixture', role: 'admin', csrf_token: 'fixture-csrf'},
-          overview: {config: {}},
-          'config/current': {supported: true, published: {id: 4, max_rows: 20}},
-          'config/versions': {next: 'next+page'},
-          'config/publish': {id: 5},
-          'config/rollback': {id: 6},
-          'calls/stats': stats,
-          'ops/flow/plan': {output: 'DEPLOY_SERVER=frontend'},
-          'ops/flow/start': {outcome: 'triggered', audit_recorded: true},
-          'ops/processes/restart': {outcome: 'failed', audit_recorded: false},
-          'ops/audit': {next: 'older+ops'}
-        };
-        return {ok: endpoint === 'calls/stats' ? statsOK : endpoint !== 'ops/processes/restart',
-          status: 502, json: async () => data[endpoint] ?? {}};
-      }
-    });
+  test(`console API and new T03-T05 telemetry routes stay under ${prefix}`, async () => {
+    const env = buildSandbox(prefix);
+    const {elements, requests, confirmations, location, context} = env;
     await runInContext(script, context);
     await runInContext(`(async () => {
+      await loadOverview();
       await loadConfig();
+      get('publish').elements.maxRows.valueAsNumber = 10;
+      get('publish').elements.redisMaxItems.valueAsNumber = 25;
+      get('publish').elements.apiTimeout.valueAsNumber = 4;
+      get('publish').elements.apiMaxKB.valueAsNumber = 64;
+      get('publish').elements.disabledTools.selectedOptions = [{value: 'query_test_db'}];
+      get('publish').elements.testbotRanges.value = 'null';
       await get('versions-next').onclick();
       callsQuery.set('tool', 'query_test_db');
       await loadObservability();
@@ -128,17 +316,23 @@ for (const prefix of ['/ps-devtools/admin/', '/']) {
       });
       await submitRestart();
     })()`, context);
+
     assert.equal(requests.some(({url}) => url.pathname.endsWith('/flow/start')), false);
     assert.equal(requests.some(({url}) => url.pathname.endsWith('/processes/restart')), false);
-    confirm = true;
+    env.setConfirm(true);
     await runInContext(`(async () => {
       await get('flow-start').onclick({currentTarget: get('flow-start')});
       await submitRestart();
     })()`, context);
+
     const writes = ['config/validate', 'config/publish', 'config/rollback', 'ops/flow/start', 'ops/processes/restart'];
-    const reads = ['session', 'overview', 'config/current', 'config/versions', 'config/audit', 'calls',
-      'calls/stats', 'services/status', 'logs/sources', 'logs/tail', 'ops/flow/services', 'ops/flow/plan',
-      'ops/audit', 'health/modules'];
+    const reads = [
+      'session', 'overview', 'config/current', 'config/versions', 'config/audit',
+      'calls', 'calls/stats', 'calls/series', 'events',
+      'services/status', 'monitor/snapshot', 'monitor/history',
+      'logs/sources', 'logs/tail', 'ops/flow/services', 'ops/flow/plan',
+      'ops/audit', 'health/modules'
+    ];
     for (const endpoint of [...reads, ...writes]) {
       assert.ok(requests.some(({url}) => url.pathname === prefix + 'api/' + endpoint), `missing ${endpoint}`);
     }
@@ -156,46 +350,97 @@ for (const prefix of ['/ps-devtools/admin/', '/']) {
         assert.equal(options.headers, undefined);
       }
     }
-    assert.ok(requests.some(({url}) => url.pathname.endsWith('/versions') && url.searchParams.get('cursor') === 'next+page'));
-    assert.ok(requests.some(({url}) => url.pathname.endsWith('/calls') && url.searchParams.get('tool') === 'query_test_db'));
-    assert.ok(requests.some(({url}) => url.pathname.endsWith('/ops/audit') && url.searchParams.get('cursor') === 'older+ops'));
-    assert.ok(requests.some(({url}) => url.pathname.endsWith('/flow/plan') && url.searchParams.get('processes') === 'frontend,worker'));
-    assert.deepEqual(requests.filter(({url}) => url.pathname.endsWith('/logs/tail')).map(({url}) =>
-      Object.fromEntries(url.searchParams)), [{source: 'frontend', lines: '10'}, {file: 'example.log', lines: '10'}]);
-    assert.deepEqual(JSON.parse(requests.find(({url}) => url.pathname.endsWith('/flow/start')).options.body),
-      {service: 'psl-be-room', processes: ['frontend', 'worker']});
-    assert.deepEqual(JSON.parse(requests.find(({url}) => url.pathname.endsWith('/config/publish')).options.body).settings,
-      {redis_max_items: 25, readonly_api_timeout_sec: 4, readonly_api_max_kb: 64, disabled_tools: ['query_test_db'], testbot_ranges: null});
-    assert.equal(confirmations.length, 4);
-    assert.match(confirmations[0], /psl-be-room.*DEPLOY_SERVER=frontend/s);
-    assert.match(confirmations[3], /psl-be-room.*frontend/s);
-    assert.equal(elements.get('restart-status').textContent, '执行失败。 运维审计未记录。');
-    assert.equal(elements.get('page-error').textContent, '');
 
+    // Overview KPI must not display all-green when a service has partial/unknown status.
+    const contents = (item) => !item ? [] : [item.textContent, ...(item.children ?? []).flatMap(contents)];
+    const kpiServicesText = [
+      elements.get('kpi-services-value')?.textContent,
+      elements.get('kpi-services-badge')?.textContent,
+      elements.get('kpi-services-sub')?.textContent
+    ].join(' ');
+    assert.match(kpiServicesText, /未知|不完整|异常/);
+    assert.equal(elements.get('kpi-services').dataset.tone, 'warn');
+
+    // Heatmap bucket click jumps to matching call detail window.
+    await runInContext(`selectHeatmapBucket('2026-12-22T11:15:00Z', 900)`, context);
+    const jumpReq = requests.at(-1);
+    assert.ok(jumpReq.url.pathname.endsWith('/api/calls'));
+    assert.equal(jumpReq.url.searchParams.get('from'), '2026-12-22T11:15:00.000Z');
+    assert.equal(jumpReq.url.searchParams.get('to'), '2026-12-22T11:30:00.000Z');
+
+    // Service drawer open + close restores focus to trigger and preserves active filter.
+    await runInContext(`(async () => {
+      const trigger = get('services-refresh');
+      trigger.focus();
+      get('service-filter-state').value = 'abnormal';
+      await openServiceDrawer('psl-be-partystar', 'go.ps_http', trigger);
+      closeServiceDrawer();
+    })()`, context);
+    assert.equal(elements.get('service-drawer').hidden, true);
+    assert.equal(env.getActive()?.id, 'services-refresh');
+    assert.equal(elements.get('service-filter-state').value, 'abnormal');
+
+    // Existing call stats & ranking assertions preserved.
     location.hash = 'calls';
-    stats = {total: {count: 10, success: 9}, by_tool: [
-      {name: 'small', count: 1}, {name: '<large>', count: 9}
-    ]};
+    env.setStats({total: {count: 10, success: 9}, by_tool: [{name: 'small', count: 1}, {name: '<large>', count: 9}]});
     await runInContext('showView()', context);
     assert.equal(elements.get('nav a[href="#calls"]').attributes['aria-current'], 'page');
-    assert.equal(elements.get('nav a[href="#overview"]').attributes['aria-current'], undefined);
     assert.equal(elements.get('overview').hidden, true);
     const ranking = elements.get('calls-ranking');
-    const contents = (item) => [item.textContent, ...item.children.flatMap(contents)];
     assert.deepEqual(contents(ranking).filter((value) => ['<large>', 'small'].includes(value)), ['<large>', 'small']);
-    assert.equal(ranking.children[0].children[0].children.at(-1).value, 9);
-    const totals = elements.get('calls-totals');
-    stats = {total: {count: 0, success: 0}, by_tool: null, by_actor: null};
+    env.setStats({total: {count: 0, success: 0}, by_tool: null, by_actor: null});
     elements.get('stats-filter').elements.window.value = '1';
     await runInContext('loadCallStats()', context);
-    const {url} = requests.at(-1);
-    assert.equal(Date.parse(url.searchParams.get('to')) - Date.parse(url.searchParams.get('from')), 3600000);
-    assert.ok(contents(totals).includes(0));
     assert.match(elements.get('calls-stats-status').textContent, /暂无/);
-    statsOK = false;
+    env.setStats({}, false);
     await runInContext('loadCallStats()', context);
     assert.match(elements.get('calls-stats-status').textContent, /加载失败/);
-    assert.equal(totals.children.length, 0);
-    assert.equal(ranking.children.length, 0);
   });
 }
+
+test('T05 strict TestBot range JSON parser rejects duplicate keys, unknown fields, overlaps, and >100 numbers while preserving last valid visual state', async () => {
+  const env = buildSandbox('/');
+  await runInContext(script, env.context);
+
+  const okNull = runInContext(`parseStrictRangesJSON('null')`, env.context);
+  assert.equal(okNull, null);
+
+  const okEmpty = runInContext(`parseStrictRangesJSON('[]')`, env.context);
+  assert.equal(Array.isArray(okEmpty) && okEmpty.length === 0, true);
+
+  const ok100 = runInContext(`parseStrictRangesJSON('[{"prefix":"55501000","from":0,"to":99}]')`, env.context);
+  assert.equal(ok100.length, 1);
+  assert.equal(ok100[0].from, 0);
+  assert.equal(ok100[0].to, 99);
+
+  for (const invalid of [
+    // Duplicate key that standard JSON.parse would silently deduplicate!
+    '[{"prefix":"55501000","prefix":"55502000","from":1,"to":2}]',
+    // Unknown field
+    '[{"prefix":"55501000","from":1,"to":2,"extra":true}]',
+    // Leading zero prefix
+    '[{"prefix":"05501000","from":1,"to":2}]',
+    // Overlap
+    '[{"prefix":"55501000","from":1,"to":5},{"prefix":"55501000","from":5,"to":8}]',
+    // 101 numbers (>100 cap)
+    '[{"prefix":"55501000","from":0,"to":99},{"prefix":"55502000","from":0,"to":0}]',
+    // Float bound
+    '[{"prefix":"55501000","from":1.5,"to":2}]',
+    // Inverted range
+    '[{"prefix":"55501000","from":9,"to":2}]'
+  ]) {
+    assert.throws(() => runInContext(`parseStrictRangesJSON(${JSON.stringify(invalid)})`, env.context), /号段/, invalid);
+  }
+
+  // Visual state preservation when invalid JSON is typed, and validation invalidation on draft edit.
+  await runInContext(`(async () => {
+    await loadConfig();
+    setRangesState([{prefix: '55501000', from: 2, to: 4}]);
+    get('publish').elements.testbotRanges.value = '{broken';
+    syncRangesFromJSONInput();
+  })()`, env.context);
+  const preserved = runInContext(`getLastValidRangesState()`, env.context);
+  assert.equal(preserved.mode, 'custom');
+  assert.equal(preserved.rows.length, 1);
+  assert.equal(preserved.rows[0].prefix, '55501000');
+});

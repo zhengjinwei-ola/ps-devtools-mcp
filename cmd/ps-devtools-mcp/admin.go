@@ -66,7 +66,9 @@ func serveHTTP(config appconfig.Config, services mcpserver.Services, history *te
 		version, err := store.Current(ctx)
 		return runtimeconfig.Snapshot{Version: version.ID, MaxRows: version.MaxRows, Settings: version.Settings}, err
 	})
+	events := adminconsole.NewEventBuffer()
 	audit := adminaudit.New(store, logger)
+	audit.SetObserver(events.Record)
 	defer func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
@@ -89,11 +91,13 @@ func serveHTTP(config appconfig.Config, services mcpserver.Services, history *te
 	if os.Getenv("PS_DEVTOOLS_MONITOR") == "1" {
 		traffic = &monitor.HTTPMetrics{}
 		sampler = monitor.New(monitor.NewSystemProvider(monitorDeviceAllowlist()), operations.MonitorTargets, monitor.NewSelfProbe(db, traffic))
+		sampler.SetEventHook(events.RecordAt)
 		monitorReader = sampler
 	}
 	handler, err := adminconsole.New(adminconsole.Options{
 		Operations: operations,
 		Monitor:    monitorReader,
+		Events:     events,
 		Origin:     settings.Origin,
 		LocalToken: settings.LocalToken,
 		Store:      store, Supported: true, BaselineRows: runtimeconfig.MaxRows,

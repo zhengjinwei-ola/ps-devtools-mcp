@@ -32,6 +32,12 @@ type Stats struct {
 	Degraded    bool   `json:"degraded"`
 }
 
+func (s Stats) IsAuditDegraded() bool { return s.Degraded }
+
+type observerHolder struct {
+	fn func(kind, subject, outcome string)
+}
+
 type Queue struct {
 	store    Store
 	logger   *log.Logger
@@ -48,6 +54,17 @@ type Queue struct {
 	writeFailed atomic.Uint64
 	closed      atomic.Uint64
 	pruneFailed atomic.Uint64
+	observer    atomic.Value
+}
+
+func (q *Queue) SetObserver(fn func(kind, subject, outcome string)) {
+	q.observer.Store(observerHolder{fn: fn})
+}
+
+func (q *Queue) emit(kind, subject, outcome string) {
+	if holder, ok := q.observer.Load().(observerHolder); ok && holder.fn != nil {
+		holder.fn(kind, subject, outcome)
+	}
 }
 
 func New(store Store, logger *log.Logger) *Queue {
@@ -67,12 +84,15 @@ func (q *Queue) Record(call adminstore.Call) {
 	defer q.mu.RUnlock()
 	if q.stopped {
 		q.closed.Add(1)
+		q.emit("audit_drop", "mcp_call_audit", "closed")
 		return
 	}
 	select {
 	case q.calls <- call:
+		q.emit("mcp_call", call.Tool, call.Outcome)
 	default:
 		q.queueFull.Add(1)
+		q.emit("audit_drop", "mcp_call_audit", "queue_full")
 		q.signalFailure()
 	}
 }
@@ -158,6 +178,7 @@ func (q *Queue) run(ctx context.Context) {
 			cancel()
 			if err != nil {
 				q.writeFailed.Add(1)
+				q.emit("audit_drop", "mcp_call_audit", "write_failed")
 				q.signalFailure()
 				continue
 			}

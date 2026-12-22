@@ -41,6 +41,7 @@ type Store interface {
 type Options struct {
 	Operations           Operations
 	Monitor              MonitorReader
+	Events               *EventBuffer
 	Origin               string
 	LocalToken           string
 	Store                Store
@@ -55,10 +56,12 @@ type Options struct {
 }
 
 type Handler struct {
-	opts         Options
-	routes       *http.ServeMux
-	csrfSecret   [32]byte
-	monitorReads chan struct{}
+	opts           Options
+	routes         *http.ServeMux
+	csrfSecret     [32]byte
+	monitorReads   chan struct{}
+	series         *seriesCache
+	fallbackEvents *EventBuffer
 }
 
 func New(opts Options) (*Handler, error) {
@@ -78,7 +81,13 @@ func New(opts Options) (*Handler, error) {
 		return name == "get_mcp_info"
 	})
 	slices.Sort(opts.ToolNames)
-	h := &Handler{opts: opts, routes: http.NewServeMux(), monitorReads: make(chan struct{}, 16)}
+	h := &Handler{
+		opts:           opts,
+		routes:         http.NewServeMux(),
+		monitorReads:   make(chan struct{}, 16),
+		series:         newSeriesCache(),
+		fallbackEvents: NewEventBuffer(),
+	}
 	if _, err := rand.Read(h.csrfSecret[:]); err != nil {
 		return nil, err
 	}
@@ -96,6 +105,8 @@ func New(opts Options) (*Handler, error) {
 	h.routes.HandleFunc("GET /api/config/audit", h.adminAudit)
 	h.routes.HandleFunc("GET /api/calls", h.calls)
 	h.routes.HandleFunc("GET /api/calls/stats", h.callStats)
+	h.routes.HandleFunc("GET /api/calls/series", h.callSeries)
+	h.routes.HandleFunc("GET /api/events", h.events)
 	h.routes.HandleFunc("GET /api/services/status", h.serviceStatus)
 	h.routes.HandleFunc("GET /api/monitor/snapshot", h.monitorSnapshot)
 	h.routes.HandleFunc("GET /api/monitor/history", h.monitorHistory)
@@ -292,6 +303,9 @@ func (h *Handler) write(w http.ResponseWriter, r *http.Request, user identity) {
 		} else {
 			version, err = h.opts.Store.PublishSettings(ctx, user.Actor, *input.BaseVersion, input.MaxRows, input.Settings)
 		}
+		if err == nil {
+			h.recordEvent("config", fmt.Sprintf("v%d", version.ID), "publish")
+		}
 	case "/api/config/rollback":
 		var input rollbackBody
 		if !readBody(w, r, &input) {
@@ -305,6 +319,9 @@ func (h *Handler) write(w http.ResponseWriter, r *http.Request, user identity) {
 			return
 		}
 		version, err = h.opts.Store.Rollback(ctx, user.Actor, *input.BaseVersion, input.SourceVersion)
+		if err == nil {
+			h.recordEvent("config", fmt.Sprintf("v%d", version.ID), "rollback")
+		}
 	default:
 		writeError(w, http.StatusNotFound, "not_found")
 		return

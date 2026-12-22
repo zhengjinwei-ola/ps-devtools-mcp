@@ -3,6 +3,7 @@ package adminaudit
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -81,5 +82,38 @@ func TestQueueCloseDeadlineCancelsAndDiscardsPendingWrites(t *testing.T) {
 	}
 	if got := q.Stats(); got.Dropped != 4 || got.Closed != 3 || got.WriteFailed != 1 {
 		t.Fatalf("audit loss after forced close: %+v", got)
+	}
+}
+
+func TestQueueObserverReceivesRedactedCallAndDropEvents(t *testing.T) {
+	store := blockedStore{called: make(chan struct{}, 1), release: make(chan struct{})}
+	q := New(store, nil)
+	var mu sync.Mutex
+	var kinds []string
+	q.SetObserver(func(kind, subject, outcome string) {
+		mu.Lock()
+		kinds = append(kinds, kind+":"+subject+":"+outcome)
+		mu.Unlock()
+	})
+	q.Record(adminstore.Call{Tool: "query_test_db", Outcome: "success", StartedAt: time.Now()})
+	<-store.called
+	for i := 0; i < queueCapacity+1; i++ {
+		q.Record(adminstore.Call{Tool: "query_test_db", Outcome: "tool_error", StartedAt: time.Now()})
+	}
+	close(store.release)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_ = q.Close(ctx)
+	hasCall, hasDrop := false, false
+	for _, entry := range kinds {
+		if entry == "mcp_call:query_test_db:success" {
+			hasCall = true
+		}
+		if entry == "audit_drop:mcp_call_audit:queue_full" {
+			hasDrop = true
+		}
+	}
+	if !hasCall || !hasDrop {
+		t.Fatalf("observer missed expected events: hasCall=%v hasDrop=%v total=%d", hasCall, hasDrop, len(kinds))
 	}
 }

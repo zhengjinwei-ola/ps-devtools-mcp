@@ -214,3 +214,53 @@ func TestSamplerProcessWorkersBoundedAndCanceled(t *testing.T) {
 		t.Fatal("more than four probes started")
 	}
 }
+
+func TestSamplerEventHookTransitionsAndSkipsOutageInference(t *testing.T) {
+	ctx := context.Background()
+	state, pid := "RUNNING", 101
+	var fail bool
+	s := New(fixtureProvider{}, func(context.Context) ([]Target, error) {
+		if fail {
+			return nil, context.DeadlineExceeded
+		}
+		return []Target{
+			{Service: "demo", Quality: "ok"},
+			{Service: "demo", Process: "demo.http", State: state, PID: pid, Quality: "ok"},
+		}, nil
+	}, nil)
+	var got []string
+	s.SetEventHook(func(_ time.Time, kind, subject, outcome string) {
+		got = append(got, kind+":"+subject+":"+outcome)
+	})
+	// Initial observation does not emit fake transitions.
+	s.collectStatus(ctx)
+	if len(got) != 0 {
+		t.Fatalf("unexpected startup events: %v", got)
+	}
+	// Genuine transition RUNNING -> STOPPED emits process_state.
+	state, pid = "STOPPED", 0
+	s.collectStatus(ctx)
+	// Outage followed by recovery with a new state must emit observation_gap, not infer process_state across gap.
+	fail = true
+	s.collectStatus(ctx)
+	fail = false
+	state, pid = "RUNNING", 202
+	s.collectStatus(ctx)
+	// Subsequent PID change across usable rounds emits restarted without leaking raw PID.
+	pid = 303
+	s.collectStatus(ctx)
+
+	want := []string{
+		"process_state:demo/demo.http:STOPPED",
+		"observation_gap:demo:recovered",
+		"process_state:demo/demo.http:restarted",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("events=%v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("event[%d]=%q, want %q", i, got[i], want[i])
+		}
+	}
+}
