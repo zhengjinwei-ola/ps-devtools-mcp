@@ -1049,7 +1049,7 @@ function renderServiceMatrix(containerId) {
       moreBtn.type = "button";
       moreBtn.onclick = () => {
         expandedCards.add(entry.service);
-        renderServiceMatrix("services-cards");
+        renderServiceMatrix(containerId);
       };
       chips.append(moreBtn);
     } else if (expanded && rows.length > 8) {
@@ -1057,7 +1057,7 @@ function renderServiceMatrix(containerId) {
       lessBtn.type = "button";
       lessBtn.onclick = () => {
         expandedCards.delete(entry.service);
-        renderServiceMatrix("services-cards");
+        renderServiceMatrix(containerId);
       };
       chips.append(lessBtn);
     }
