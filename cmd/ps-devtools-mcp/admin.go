@@ -26,6 +26,39 @@ import (
 	"github.com/olaola-chat/ps-devtools-mcp/internal/testdeploy"
 )
 
+// wireLocalAIProjection prepares the T08 read-only local-AI projection
+// backends. The caller applies them to the live server registry via
+// mcpserver.RegisterProjection only when PS_DEVTOOLS_LOCAL_AI=1; the default
+// (unset) keeps the stdio/HTTP MCP tool surface unchanged and returns nil.
+func localAIProjectionBackends(operations adminconsole.Operations, monitorReader adminconsole.MonitorReader, store *adminstore.Store, events *adminconsole.EventBuffer) *mcpserver.ProjectionBackends {
+	if os.Getenv("PS_DEVTOOLS_LOCAL_AI") != "1" {
+		return nil
+	}
+	return &mcpserver.ProjectionBackends{
+		ListMonitoredServices: func(ctx context.Context) (any, error) {
+			return adminconsole.ProjectionMonitoredServices(ctx, operations)
+		},
+		GetSystemMetrics: func(ctx context.Context) (any, error) {
+			return adminconsole.ProjectionSystemMetrics(monitorReader)
+		},
+		GetMetricsHistory: func(ctx context.Context) (any, error) {
+			return adminconsole.ProjectionMetricsHistory(monitorReader, "host", "cpu_pct", "1h", "", "")
+		},
+		GetMCPCallStats: func(ctx context.Context) (any, error) {
+			return adminconsole.ProjectionCallStats(ctx, store, "24h", "", "")
+		},
+		ListActiveAlerts: func(ctx context.Context) (any, error) {
+			return adminconsole.ProjectionAlerts(events)
+		},
+		GetConfigDiff: func(ctx context.Context) (any, error) {
+			return adminconsole.ProjectionConfigDiff(ctx, store)
+		},
+		GetDiagnosticSnapshot: func(ctx context.Context) (any, error) {
+			return adminconsole.ProjectionDiagnosticSnapshot(ctx, operations, monitorReader, store, events)
+		},
+	}
+}
+
 func monitorDeviceAllowlist() monitor.DeviceAllowlist {
 	parse := func(key string) []string {
 		var devices []string
@@ -79,8 +112,6 @@ func serveHTTP(config appconfig.Config, services mcpserver.Services, history *te
 	services.Audit = audit
 	services.AuditPrincipal = httptransport.Principal
 	services.Snapshot = func() runtimeconfig.Snapshot { return state.Status().Snapshot }
-	server, toolNames := mcpserver.NewWithToolNames(services)
-	store = adminstore.New(db, toolNames...)
 	operations := adminOperations(config, services, db, logger)
 	if inventory != nil {
 		operations.Inventory = inventory
@@ -94,6 +125,14 @@ func serveHTTP(config appconfig.Config, services mcpserver.Services, history *te
 		sampler.SetEventHook(events.RecordAt)
 		monitorReader = sampler
 	}
+	// T08: the local-AI projection is registered on the same live server
+	// instance so audit middleware covers its calls. Default-off (unset env)
+	// keeps the tool surface identical to previous releases.
+	server, registry, toolNames := mcpserver.NewWithRegistry(services)
+	if backends := localAIProjectionBackends(operations, monitorReader, store, events); backends != nil {
+		toolNames = mcpserver.RegisterProjection(registry, *backends)
+	}
+	store = adminstore.New(db, toolNames...)
 	handler, err := adminconsole.New(adminconsole.Options{
 		Operations: operations,
 		Monitor:    monitorReader,

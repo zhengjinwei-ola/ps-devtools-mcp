@@ -242,6 +242,7 @@ func (h *Handler) moduleHealth(w http.ResponseWriter, r *http.Request) {
 	for i, probe := range probes {
 		pending.Go(func() {
 			state := moduleHealth{Module: probe.Name, Mode: probe.Mode, Enabled: probe.Check != nil}
+			outcome := probeOutcome{enabled: state.Enabled, ok: true}
 			if state.Enabled {
 				start := time.Now()
 				ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
@@ -251,10 +252,20 @@ func (h *Handler) moduleHealth(w http.ResponseWriter, r *http.Request) {
 				select {
 				case err := <-done:
 					state.OK = err == nil && ctx.Err() == nil
+					if err != nil {
+						outcome.errText = "probe_error"
+					} else if ctx.Err() != nil {
+						outcome.errText = "probe_timeout"
+					}
 				case <-ctx.Done():
+					outcome.errText = "probe_timeout"
 				}
+				outcome.ok = state.OK
 				state.DurationMS = time.Since(start).Milliseconds()
 			}
+			// Cache the outcome so the T09 alert engine reads state without
+			// re-running live probes on every alert poll.
+			h.probeOutcomes.set(probe.Name, outcome)
 			result[i] = state
 		})
 	}

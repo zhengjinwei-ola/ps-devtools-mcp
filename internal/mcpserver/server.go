@@ -110,12 +110,35 @@ func New(services Services) *mcp.Server {
 	return server
 }
 
+// NewWithRegistry returns the MCP server together with its live tool
+// registry, so the T08 local-AI projection can add tools to the same
+// audited instance that serves requests.
+func NewWithRegistry(services Services) (*mcp.Server, *toolRegistry, []string) {
+	server := &toolRegistry{
+		Server:     mcp.NewServer(&mcp.Implementation{Name: Name, Version: Version}, nil),
+		typedTools: make(map[string]bool),
+	}
+	fillTools(server, services)
+	if services.Audit != nil || services.Snapshot != nil {
+		server.AddReceivingMiddleware(server.callMiddleware(services))
+	}
+	return server.Server, server, slices.Sorted(maps.Keys(server.typedTools))
+}
+
 // NewWithToolNames returns the MCP server and the names actually registered on it.
 func NewWithToolNames(services Services) (*mcp.Server, []string) {
 	server := &toolRegistry{
 		Server:     mcp.NewServer(&mcp.Implementation{Name: Name, Version: Version}, nil),
 		typedTools: make(map[string]bool),
 	}
+	fillTools(server, services)
+	if services.Audit != nil || services.Snapshot != nil {
+		server.AddReceivingMiddleware(server.callMiddleware(services))
+	}
+	return server.Server, slices.Sorted(maps.Keys(server.typedTools))
+}
+
+func fillTools(server *toolRegistry, services Services) {
 	if services.TestBotRun != nil && services.TestBotPrincipal != nil {
 		addRunTools(server, services.TestBotRun, services.TestBotPrincipal)
 	}
@@ -301,10 +324,6 @@ func NewWithToolNames(services Services) (*mcp.Server, []string) {
 		output, err := services.ProcessLogs.Tail(ctx, input)
 		return nil, output, err
 	})
-	if services.Audit != nil || services.Snapshot != nil {
-		server.AddReceivingMiddleware(server.callMiddleware(services))
-	}
-	return server.Server, slices.Sorted(maps.Keys(server.typedTools))
 }
 
 // These schemas are explicit because jsonschema-go represents interface{} as the

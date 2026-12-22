@@ -62,6 +62,8 @@ type Handler struct {
 	monitorReads   chan struct{}
 	series         *seriesCache
 	fallbackEvents *EventBuffer
+	alertsEngine   *alertEngine
+	probeOutcomes  probeOutcomeStore
 }
 
 func New(opts Options) (*Handler, error) {
@@ -87,6 +89,8 @@ func New(opts Options) (*Handler, error) {
 		monitorReads:   make(chan struct{}, 16),
 		series:         newSeriesCache(),
 		fallbackEvents: NewEventBuffer(),
+		alertsEngine:   newAlertEngine(),
+		probeOutcomes:  newProbeOutcomeStore(),
 	}
 	if _, err := rand.Read(h.csrfSecret[:]); err != nil {
 		return nil, err
@@ -112,6 +116,9 @@ func New(opts Options) (*Handler, error) {
 	h.routes.HandleFunc("GET /api/monitor/history", h.monitorHistory)
 	h.routes.HandleFunc("GET /api/logs/sources", h.logSources)
 	h.routes.HandleFunc("GET /api/logs/tail", h.logTail)
+	h.routes.HandleFunc("GET /api/logs/follow", h.logFollow)
+	h.routes.HandleFunc("GET /api/alerts", h.alerts)
+	h.routes.HandleFunc("POST /api/logs/search", h.logSearch)
 	h.routes.HandleFunc("GET /api/ops/flow/services", h.flowServices)
 	h.routes.HandleFunc("GET /api/ops/flow/plan", h.flowPlan)
 	h.routes.HandleFunc("GET /api/ops/audit", h.opsAudit)
@@ -163,6 +170,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.runOperation(w, r, user, true)
 		case "/api/ops/processes/restart":
 			h.runOperation(w, r, user, false)
+		case "/api/logs/search":
+			h.logSearch(w, r)
+		case "/api/alerts/acknowledge":
+			h.alertAcknowledge(w, r, user)
 		default:
 			h.write(w, r, user)
 		}
