@@ -86,6 +86,7 @@ func TestManagerHistorySurvivesRestart(t *testing.T) {
 	if task.Status != DeploymentSucceeded {
 		t.Fatalf("task = %#v", task)
 	}
+	manager.wg.Wait()
 
 	// 模拟进程重启：同一文件重建 Manager，历史应可查且内存与落盘去重。
 	restarted := NewManagerWithHistory(NewServiceWithRunner(runner, log.New(io.Discard, "", 0)), path, log.New(io.Discard, "", 0))

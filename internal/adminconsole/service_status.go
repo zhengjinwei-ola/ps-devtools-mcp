@@ -48,21 +48,36 @@ type runtimeSummary struct {
 	Binaries []testlogs.BinaryInfo `json:"binaries"`
 }
 
+func inventorySummaries(statuses []testdeploy.InventoryStatus) []serviceSummary {
+	result := make([]serviceSummary, 0, len(statuses))
+	for _, status := range statuses {
+		procs := make([]testdeploy.InventoryProcess, 0, len(status.Processes))
+		for _, p := range status.Processes {
+			p.Detail = cleanLogText(p.Detail)
+			procs = append(procs, p)
+		}
+		item := serviceSummary{Service: status.Service, Processes: procs, LogSources: status.LogSources}
+		if status.Error != nil {
+			item.StatusError = "status_failed"
+		} else if status.Quality == "partial" {
+			item.StatusError = "status_partial"
+		}
+		result = append(result, item)
+	}
+	return result
+}
+
 func (h *Handler) serviceStatus(w http.ResponseWriter, r *http.Request) {
 	ops := h.opts.Operations
 	ctx := r.Context()
 	var result []serviceSummary
 	if ops.Inventory != nil {
-		statuses := ops.Inventory.Status(ctx)
-		result = make([]serviceSummary, 0, len(statuses))
-		for _, status := range statuses {
-			item := serviceSummary{Service: status.Service, Processes: status.Processes, LogSources: status.LogSources}
-			if status.Error != nil {
-				item.StatusError = "status_failed"
-			} else if status.Quality == "partial" {
-				item.StatusError = "status_partial"
-			}
-			result = append(result, item)
+		result = inventorySummaries(ops.Inventory.Status(ctx))
+	} else if ops.Discovery != nil {
+		if statuses, ok := ops.Discovery.Status(ctx); ok {
+			result = inventorySummaries(statuses)
+		} else {
+			result = legacyServiceStatus(ctx, ops.Processes)
 		}
 	} else {
 		result = legacyServiceStatus(ctx, ops.Processes)

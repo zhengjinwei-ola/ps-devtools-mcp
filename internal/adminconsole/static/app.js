@@ -98,7 +98,7 @@ function inferProcessGroup(name) {
   if (colon >= 0) clean = clean.slice(colon + 1);
   if (clean.startsWith("go.ps_")) clean = clean.slice(6);
   for (const part of clean.split(".")) {
-    if (part === "http" || part === "rpc" || part === "cmd") return part;
+    if (part === "http" || part === "rpc" || part === "cmd" || part === "cache") return part;
   }
   return "other";
 }
@@ -1159,12 +1159,29 @@ function findMonitoredProcess(serviceName, processName) {
   return (svc?.processes ?? []).find((p) => p.process === processName) ?? null;
 }
 
+function syncServiceFilterOptions() {
+  const select = get("service-filter-service");
+  if (!select) return;
+  const previous = select.value || "all";
+  const opts = [choice("all", `全部服务 (${serviceStatuses.length})`)];
+  for (const entry of serviceStatuses) {
+    opts.push(choice(entry.service, `${entry.service} (${entry.processes?.length ?? 0})`));
+  }
+  select.replaceChildren(...opts);
+  if (Array.from(select.children).some((o) => o.value === previous)) {
+    select.value = previous;
+  } else {
+    select.value = "all";
+  }
+}
+
 function renderFilteredServiceTable() {
+  const serviceFilter = get("service-filter-service")?.value || "all";
   const stateFilter = get("service-filter-state")?.value || "all";
   const groupFilter = get("service-filter-group")?.value || "all";
   const keyword = (get("service-filter-query")?.value || "").trim().toLowerCase();
 
-  const rows = serviceStatuses.flatMap((entry) => {
+  const rows = serviceStatuses.filter((entry) => serviceFilter === "all" || entry.service === serviceFilter).flatMap((entry) => {
     const procs = entry.processes ?? [];
     const matched = procs.filter((item) => {
       const grp = item.group || inferProcessGroup(item.process);
@@ -1210,6 +1227,7 @@ async function loadServiceStatus() {
   serviceStatuses = statusData.value.services ?? [];
   if (snapRes.status === "fulfilled") latestSnapshot = snapRes.value;
 
+  syncServiceFilterOptions();
   renderServiceMatrix("services-cards");
   renderFilteredServiceTable();
 
@@ -2011,6 +2029,7 @@ get("cmdk-trigger").onclick = openCmdk;
 get("cmdk-close").onclick = closeCmdk;
 get("cmdk-input").oninput = (event) => renderCmdkList(event.currentTarget.value);
 
+if (get("service-filter-service")) get("service-filter-service").onchange = renderFilteredServiceTable;
 get("service-filter-state").onchange = renderFilteredServiceTable;
 get("service-filter-group").onchange = renderFilteredServiceTable;
 get("service-filter-query").oninput = renderFilteredServiceTable;
@@ -2020,11 +2039,13 @@ get("drawer-window").onchange = () => refreshDrawerHistory();
 get("drawer-jump-logs").onclick = () => {
   const svcEntry = serviceStatuses.find((s) => s.service === drawerState.service);
   const mappedSource = svcEntry?.log_sources?.[0];
+  const baseProcess = drawerState.process ? String(drawerState.process).split(":")[0] : "";
   const logSelect = get("log-target");
   if (logSelect?.children?.length) {
     const candidates = [
-      mappedSource ? `source:${mappedSource}` : "",
-      drawerState.process ? `source:${drawerState.process}` : ""
+      drawerState.process ? `source:${drawerState.process}` : "",
+      baseProcess ? `source:${baseProcess}` : "",
+      mappedSource ? `source:${mappedSource}` : ""
     ].filter(Boolean);
     for (const c of candidates) {
       if (Array.from(logSelect.children).some((o) => o.value === c)) {

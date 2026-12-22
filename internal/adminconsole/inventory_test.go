@@ -72,3 +72,82 @@ func TestAdminInventoryStatusAndRestart(t *testing.T) {
 		}
 	}
 }
+
+type discoveryFixture struct {
+	ok    bool
+	items []testdeploy.InventoryStatus
+}
+
+func (d discoveryFixture) Status(context.Context) ([]testdeploy.InventoryStatus, bool) {
+	return d.items, d.ok
+}
+
+func TestAdminAutoDiscoveryAndFallback(t *testing.T) {
+	const origin = "https://admin.example.invalid"
+	ops := &opsFixture{}
+	discovered := discoveryFixture{
+		ok: true,
+		items: []testdeploy.InventoryStatus{
+			{
+				Service:    "psl-be-partystar",
+				LogSources: []string{"go.ps_http"},
+				Processes: []testdeploy.InventoryProcess{{
+					ProcessStatus: testdeploy.ProcessStatus{Process: "go.ps_http", State: "RUNNING", PID: 101},
+					Group:         "http",
+					Expected:      "running",
+				}},
+			},
+			{
+				Service:    "oversea-server",
+				LogSources: []string{"xs.admin"},
+				Processes: []testdeploy.InventoryProcess{{
+					ProcessStatus: testdeploy.ProcessStatus{Process: "xs.admin:xs.admin_00", State: "RUNNING", PID: 301},
+					Group:         "other",
+					Expected:      "running",
+				}},
+			},
+			{
+				Service:    "ps-service",
+				LogSources: []string{"ps.http"},
+				Processes: []testdeploy.InventoryProcess{{
+					ProcessStatus: testdeploy.ProcessStatus{Process: "ps.http", State: "RUNNING", PID: 401},
+					Group:         "http",
+					Expected:      "running",
+				}},
+			},
+		},
+	}
+	adminOps := Operations{Processes: ops, Discovery: discovered}
+	h, err := New(Options{Origin: origin, Store: ops, Operations: adminOps})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("GET", "/api/services/status", nil)
+	r = r.WithContext(context.WithValue(r.Context(), unixConnKey{}, true))
+	r.Header.Set(actorHeader, "alice")
+	r.Header.Set(roleHeader, "admin")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	body := w.Body.String()
+	for _, want := range []string{`"service":"psl-be-partystar"`, `"service":"oversea-server"`, `"service":"ps-service"`, `"process":"xs.admin:xs.admin_00"`} {
+		if w.Code != 200 || !strings.Contains(body, want) {
+			t.Fatalf("missing %s in %d %s", want, w.Code, body)
+		}
+	}
+	targets, err := adminOps.MonitorTargets(context.Background())
+	if err != nil || len(targets) != 6 {
+		t.Fatalf("MonitorTargets = %#v, err = %v", targets, err)
+	}
+
+	// Fallback when supervisor discovery is unavailable preserves legacy 3-service status cards.
+	fallbackOps := Operations{Processes: ops, Discovery: discoveryFixture{ok: false}}
+	hFallback, err := New(Options{Origin: origin, Store: ops, Operations: fallbackOps})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w2 := httptest.NewRecorder()
+	hFallback.ServeHTTP(w2, r)
+	if w2.Code != 200 || !strings.Contains(w2.Body.String(), `"service":"ps-devtools-mcp"`) {
+		t.Fatalf("fallback status failed: %d %s", w2.Code, w2.Body.String())
+	}
+}

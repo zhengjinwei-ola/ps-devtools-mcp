@@ -444,3 +444,47 @@ test('T05 strict TestBot range JSON parser rejects duplicate keys, unknown field
   assert.equal(preserved.rows.length, 1);
   assert.equal(preserved.rows[0].prefix, '55501000');
 });
+
+test('multi-service filter dropdown and process-specific log jump work for auto-discovered services', async () => {
+  const env = buildSandbox('/', {
+    'logs/sources': {sources: ['xs.aaa_first', 'xs.admin', 'ps.cache.profile'], files: []},
+    'services/status': {
+      services: [
+        {
+          service: 'psl-be-partystar',
+          log_sources: ['go.ps_http'],
+          processes: [{process: 'go.ps_http', group: 'http', state: 'RUNNING', expected: 'running', pid: 101}]
+        },
+        {
+          service: 'oversea-server',
+          log_sources: ['xs.aaa_first', 'xs.admin'],
+          processes: [{process: 'xs.admin:xs.admin_00', group: 'other', state: 'RUNNING', expected: 'running', pid: 301}]
+        },
+        {
+          service: 'ps-service',
+          log_sources: ['ps.cache.profile'],
+          processes: [{process: 'ps.cache.profile', group: 'cache', state: 'RUNNING', expected: 'running', pid: 401}]
+        }
+      ]
+    }
+  });
+  await runInContext(script, env.context);
+  await runInContext(`loadServices()`, env.context);
+
+  const serviceSelect = env.elements.get('service-filter-service');
+  assert.ok(serviceSelect, 'missing #service-filter-service select');
+  assert.ok(serviceSelect.children.some((opt) => opt.value === 'oversea-server'));
+  assert.ok(serviceSelect.children.some((opt) => opt.value === 'ps-service'));
+
+  // Filter by service = ps-service and group = cache
+  serviceSelect.value = 'ps-service';
+  serviceSelect.onchange();
+  const tableText = JSON.stringify(env.elements.get('service-status').children);
+  assert.ok(tableText.includes('ps.cache.profile'));
+  assert.ok(!tableText.includes('go.ps_http'));
+
+  // Open drawer on xs.admin:xs.admin_00 and verify log jump targets source:xs.admin (not xs.aaa_first!)
+  await runInContext(`openServiceDrawer('oversea-server', 'xs.admin:xs.admin_00', get('services-refresh'))`, env.context);
+  env.elements.get('drawer-jump-logs').onclick();
+  assert.equal(env.elements.get('log-target').value, 'source:xs.admin');
+});

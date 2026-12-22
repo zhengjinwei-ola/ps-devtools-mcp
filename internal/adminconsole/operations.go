@@ -33,6 +33,9 @@ type Operations struct {
 	Inventory interface {
 		Status(context.Context) []testdeploy.InventoryStatus
 	}
+	Discovery interface {
+		Status(context.Context) ([]testdeploy.InventoryStatus, bool)
+	}
 	Flow    flowOperations
 	Logs    processLogReader
 	Runtime runtimeReader

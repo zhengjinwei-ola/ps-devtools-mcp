@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log"
+	"os"
 	"strings"
 
 	"github.com/olaola-chat/ps-devtools-mcp/internal/adminconsole"
@@ -43,9 +44,14 @@ func adminOperations(config appconfig.Config, services mcpserver.Services, db *s
 		}
 	}
 	processLogs := adminconsole.ModuleProbe{Name: "process_logs"}
+	var approvedLogs []string
 	if logs, ok := services.ProcessLogs.(*processlogs.Service); ok {
 		ops.Logs = logs
 		processLogs.Check = logs.Check
+		approvedLogs, _ = logs.Sources()
+	}
+	if os.Getenv("PS_DEVTOOLS_SUPERVISOR_STATUS") != "0" {
+		ops.Discovery = testdeploy.NewAutoDiscovery(approvedLogs)
 	}
 	testLogs := adminconsole.ModuleProbe{Name: "test_logs"}
 	if config.LogMCPCommand != "" && services.TestLogs != nil {

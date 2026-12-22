@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -239,9 +240,20 @@ func (s *Service) Status(ctx context.Context, input ProcessActionInput) (Process
 		return ProcessStatusOutput{}, err
 	}
 	if s.supervisorStatus {
-		return readSupervisorStatus(ctx, supervisorStatusPath, input)
+		supPath := resolveSupervisorctlPath()
+		if supPath == "" {
+			supPath = supervisorStatusPath
+		}
+		return readSupervisorStatus(ctx, supPath, input)
 	}
 	if runner, ok := s.runner.(commandRunner); ok {
+		if runner.path == defaultScriptPath && os.Getenv("PS_DEVTOOLS_SUPERVISOR_STATUS") != "0" {
+			if supPath := resolveSupervisorctlPath(); supPath != "" {
+				if result, err := readSupervisorStatus(ctx, supPath, input); err == nil {
+					return result, nil
+				}
+			}
+		}
 		return readLegacyStatus(ctx, runner.path, input)
 	}
 	output, err := s.runner.Run(ctx, nil, append([]string{"status", input.Service}, input.Processes...)...)

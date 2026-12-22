@@ -135,13 +135,14 @@ ps-devtools-mcp/scripts/deploy-server.sh
 3. 增加该服务的进程选择器与 Supervisor 配置发现约定。
 
 不接受命令行传入任意仓库路径、目标目录、构建命令或 hook，避免 AI 接入后退化为远程任意命令执行器。
-## Supervisor 状态脚本同步
+## Supervisor 状态读取与只读服务自动发现
 
-默认沿用已配置的部署脚本。只有设置 `PS_DEVTOOLS_SUPERVISOR_STATUS=1` 才使用固定的 `/usr/bin/supervisorctl status` 批量读取。启用前需确认现有服务身份可以直接执行只读查询。
+运行机器存在可执行的 `supervisorctl`（支持 `PATH`、`~/.local/bin/supervisorctl`、`/usr/local/bin/supervisorctl`、`/usr/bin/supervisorctl`）时，管理控制台与默认 `Service.Status` 默认使用单次 `supervisorctl status` 批量只读查询（约数十毫秒完成 100+ 进程快照，避免逐进程串行调用触发 5s 超时）：
 
-可在启用管理控制台的 HTTP 进程私有环境中设置 `PS_DEVTOOLS_SERVICE_INVENTORY_JSON`，同时启用上述批量读取开关。该 JSON 数组替换 Web 状态页的服务目录，例如 `[{"service":"demo","exact":["demo.http"],"prefixes":["demo.cmd."],"expected_stopped":["demo.cmd.worker"],"log_sources":[]}]`。缺省沿用原三个服务及旧脚本回退。规则按完整 Supervisor 名称匹配，前缀采用以点结尾的字面量。重复服务或重叠的匹配规则会使启动失败。日志映射只接受现有进程日志配置中登记的源名。目录供 Web 状态展示使用，MCP 状态、重启及发布继续使用原有校验。
+- **默认自动发现（Web 只读目录）**：未配置 `PS_DEVTOOLS_SERVICE_INVENTORY_JSON` 时，管理端自动按服务分组展示机器上全部受管 Supervisor 进程（如 `psl-be-partystar`、`psl-be-room`、`oversea-server`、`ps-service`、`pss-item`、`ps-devtools-mcp` 及其他受管进程组），并自动关联已批准的同名进程日志源；若需关闭直连批量发现并强制回退至旧三服务脚本查询，可显式设置 `PS_DEVTOOLS_SUPERVISOR_STATUS=0`。
+- **自定义目录覆盖（可选）**：可在启用管理控制台的 HTTP 进程私有环境中设置 `PS_DEVTOOLS_SERVICE_INVENTORY_JSON` 与 `PS_DEVTOOLS_SUPERVISOR_STATUS=1`，自定义 Web 状态页的服务目录与 `expected_stopped` 预期停止名单，例如 `[{"service":"demo","exact":["demo.http"],"prefixes":["demo.cmd."],"expected_stopped":["demo.cmd.worker"],"log_sources":[]}]`。规则按完整 Supervisor 名称匹配，前缀采用以点结尾的字面量；重复服务或重叠规则会使启动失败；日志映射只接受已批准的日志源名。无论自动发现或自定义目录，均仅供 Web 只读状态与监控目标展示使用，**不会放宽 MCP 或网页端的进程重启与发布白名单**。
 
-`status` 分支会继续查询非运行进程之后的项目，单项查询失败输出 `UNKNOWN`。运行机器上的状态脚本与 Go 二进制分别发布。同步前后应分别核对脚本 SHA-256 与经验证的版本，并复验混合状态；旧脚本中断时 Go 会根据授权清单标记缺项，清单不可用时标记结果不完整。回退脚本时应恢复此前核验的版本。
+`deploy-server.sh` 的 `status` 分支在多进程（`>4`）查询时同样优先单次执行 `supervisorctl status` 并在 `awk` 内过滤目标进程，单项缺失输出 `UNKNOWN`。
 
 ## 控制台指标采集
 

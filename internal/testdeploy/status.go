@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -16,6 +18,31 @@ import (
 const statusOutputLimit = 1 << 20
 const statusProcessLimit = 500
 const supervisorStatusPath = "/usr/bin/supervisorctl"
+
+func isExecutableFile(path string) bool {
+	if path == "" {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0
+}
+
+func resolveSupervisorctlPath() string {
+	if p, err := exec.LookPath("supervisorctl"); err == nil && isExecutableFile(p) {
+		return p
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if p := filepath.Join(home, ".local", "bin", "supervisorctl"); isExecutableFile(p) {
+			return p
+		}
+	}
+	for _, p := range []string{"/usr/local/bin/supervisorctl", supervisorStatusPath} {
+		if isExecutableFile(p) {
+			return p
+		}
+	}
+	return ""
+}
 
 var errStatusUnavailable = errors.New("process status unavailable")
 

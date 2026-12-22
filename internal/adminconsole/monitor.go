@@ -99,9 +99,17 @@ func (h *Handler) releaseMonitor() { <-h.monitorReads }
 func (ops Operations) MonitorTargets(ctx context.Context) ([]monitor.Target, error) {
 	start := time.Now()
 	var rows []testdeploy.InventoryStatus
+	usedDiscovery := false
 	if ops.Inventory != nil {
 		rows = ops.Inventory.Status(ctx)
-	} else {
+		usedDiscovery = true
+	} else if ops.Discovery != nil {
+		if discovered, ok := ops.Discovery.Status(ctx); ok {
+			rows = discovered
+			usedDiscovery = true
+		}
+	}
+	if !usedDiscovery {
 		for _, legacy := range legacyServiceStatus(ctx, ops.Processes) {
 			quality := "ok"
 			switch legacy.StatusError {

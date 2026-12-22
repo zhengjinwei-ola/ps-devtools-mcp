@@ -86,3 +86,79 @@ func TestInventoryProcessLimit(t *testing.T) {
 		t.Fatalf("process count = %d, quality = %q, error = %v", len(got.Processes), got.Quality, err)
 	}
 }
+
+func TestAutoDiscoveryGroupsAllPSLSupervisorServices(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "supervisorctl")
+	body := `#!/bin/sh
+[ "$#" = 1 ] && [ "$1" = status ] || exit 1
+cat <<'EOF'
+go.ps_http RUNNING pid 101, uptime 1:02:03
+go.ps_cmd.activity_only STOPPED
+room.http RUNNING pid 202, uptime 2 days, 03:04:05
+room.rpc.busi RUNNING pid 203, uptime 0:15:00
+room.rpc.theone RUNNING pid 204, uptime 0:15:00
+xs.admin:xs.admin_00 RUNNING pid 301, uptime 0:45:00
+xs.cmd:xs.cmd_00 STOPPED
+ps.http RUNNING pid 401, uptime 3:00:00
+ps.rpc.user RUNNING pid 402, uptime 3:00:00
+ps.cache.profile RUNNING pid 403, uptime 3:00:00
+pss_item RUNNING pid 501, uptime 4:00:00
+custom.worker RUNNING pid 601, uptime 0:05:00
+ps-devtools-mcp RUNNING pid 701, uptime 0:10:00
+EOF
+exit 3
+`
+	if err := os.WriteFile(path, []byte(body), 0700); err != nil {
+		t.Fatal(err)
+	}
+	approved := []string{"go.ps_http", "room.rpc.busi", "xs.admin", "ps.cache.profile", "pss_item", "ps-devtools-mcp", "unmatched.log"}
+	discovery := NewAutoDiscovery(approved)
+	results, ok := discovery.read(context.Background(), path)
+	if !ok {
+		t.Fatal("expected auto discovery to succeed")
+	}
+	var names []string
+	byService := make(map[string]InventoryStatus, len(results))
+	for _, item := range results {
+		names = append(names, item.Service)
+		byService[item.Service] = item
+	}
+	wantNames := []string{
+		"psl-be-partystar",
+		"psl-be-room",
+		"oversea-server",
+		"ps-service",
+		"pss-item",
+		"custom",
+		"ps-devtools-mcp",
+	}
+	if !reflect.DeepEqual(names, wantNames) {
+		t.Fatalf("discovered services = %v, want %v", names, wantNames)
+	}
+	if len(byService["psl-be-room"].Processes) != 3 || byService["psl-be-room"].Processes[1].Group != "rpc" {
+		t.Fatalf("psl-be-room processes = %#v", byService["psl-be-room"].Processes)
+	}
+	if len(byService["ps-service"].Processes) != 3 || byService["ps-service"].Processes[0].Group != "cache" {
+		t.Fatalf("ps-service processes = %#v", byService["ps-service"].Processes)
+	}
+	if !reflect.DeepEqual(byService["oversea-server"].LogSources, []string{"xs.admin"}) {
+		t.Fatalf("oversea-server log_sources = %v", byService["oversea-server"].LogSources)
+	}
+}
+
+func TestResolveSupervisorctlPathFindsUserLocalBin(t *testing.T) {
+	home := t.TempDir()
+	localBin := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(localBin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(localBin, "supervisorctl")
+	if err := os.WriteFile(target, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", filepath.Join(home, "empty-path"))
+	if got := resolveSupervisorctlPath(); got != target {
+		t.Fatalf("resolveSupervisorctlPath() = %q, want %q", got, target)
+	}
+}

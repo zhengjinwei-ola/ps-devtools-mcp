@@ -159,3 +159,55 @@ esac
 		t.Fatalf("output = %q, error = %v", out, err)
 	}
 }
+
+func TestStatusScriptBatchSingleInvocationForManyProcesses(t *testing.T) {
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "calls")
+	fixture := filepath.Join(dir, "supervisorctl")
+	var statusLines strings.Builder
+	var procArgs []string
+	for i := 0; i < 85; i++ {
+		name := "go.ps_cmd.worker_" + string(rune('a'+i/26)) + string(rune('a'+i%26))
+		procArgs = append(procArgs, name)
+		state := "RUNNING pid 1234, uptime 0:10:00"
+		if i == 1 {
+			state = "STOPPED   Dec 22 10:00 AM"
+		}
+		statusLines.WriteString(name + " " + state + "\n")
+	}
+	procArgs = append(procArgs, "go.ps_cmd.missing_one")
+	scriptBody := "#!/bin/sh\nprintf 'call:%s\\n' \"$*\" >> \"$CALLS\"\nif [ \"$#\" -eq 1 ] && [ \"$1\" = status ]; then\ncat <<'EOF'\n" +
+		statusLines.String() +
+		"other.unrelated RUNNING pid 9999, uptime 1:00:00\nEOF\nexit 3\nfi\nexit 2\n"
+	if err := os.WriteFile(fixture, []byte(scriptBody), 0700); err != nil {
+		t.Fatal(err)
+	}
+	script, err := os.ReadFile("../../scripts/deploy-server.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, function, found := strings.Cut(string(script), "\nprint_process_statuses() {")
+	if !found {
+		t.Fatal("status function missing")
+	}
+	function, _, found = strings.Cut(function, "\n}\n")
+	if !found {
+		t.Fatal("status function end missing")
+	}
+	cmd := exec.Command("bash", "-ec", "print_process_statuses() {"+function+"\n}\nprocesses=("+strings.Join(procArgs, " ")+")\nprint_process_statuses")
+	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "CALLS="+calls)
+	out, runErr := cmd.CombinedOutput()
+	if runErr != nil {
+		t.Fatalf("unexpected error %v: %s", runErr, out)
+	}
+	record, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(record)) != "call:status" {
+		t.Fatalf("expected single batch supervisorctl call, got %q", string(record))
+	}
+	if !strings.Contains(string(out), "go.ps_cmd.worker_ab STOPPED") || !strings.Contains(string(out), "go.ps_cmd.missing_one UNKNOWN") || strings.Contains(string(out), "other.unrelated") {
+		t.Fatalf("unexpected batch output: %s", out)
+	}
+}

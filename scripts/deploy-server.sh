@@ -560,7 +560,56 @@ restart_and_verify() {
 }
 
 print_process_statuses() {
-	local process output code observed=0
+	local process output code observed=0 batch_code=0 all_output batch_rendered
+
+	if ((${#processes[@]} > 4)); then
+		all_output=$(supervisorctl status 2>/dev/null) || batch_code=$?
+		if [[ ( "$batch_code" == 0 || "$batch_code" == 3 ) && -n "$all_output" ]]; then
+			batch_rendered=$(awk -v targets="${processes[*]}" '
+				BEGIN {
+					n = split(targets, order, " ")
+					for (i = 1; i <= n; i++) {
+						if (order[i] != "") {
+							want[order[i]] = 1
+						}
+					}
+				}
+				NF >= 2 {
+					raw = $1
+					base = raw
+					sub(/:.*/, "", base)
+					key = ""
+					if (raw in want) {
+						key = raw
+					} else if (base in want) {
+						key = base
+					}
+					if (key != "" && $2 ~ /^(RUNNING|STOPPED|STARTING|STOPPING|BACKOFF|FATAL|EXITED)$/) {
+						seen[key] = 1
+						observed = 1
+						lines[key] = (key in lines) ? (lines[key] ORS $0) : $0
+					}
+				}
+				END {
+					if (!observed) {
+						exit 2
+					}
+					for (i = 1; i <= n; i++) {
+						p = order[i]
+						if (p == "") continue
+						if (p in seen) {
+							print lines[p]
+						} else {
+							print p " UNKNOWN"
+						}
+					}
+				}
+			' <<<"$all_output") && {
+				printf '%s\n' "$batch_rendered"
+				return 0
+			}
+		fi
+	fi
 
 	for process in "${processes[@]}"; do
 		code=0
