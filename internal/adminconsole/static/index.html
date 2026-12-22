@@ -8,36 +8,41 @@
   <script src="./app.js" defer></script>
 </head>
 <body>
-  <header>
-    <div class="frame topbar">
-      <strong>PS DevTools <span>运维控制台</span></strong>
-      <span id="session"></span>
-    </div>
-  </header>
-  <main class="frame">
+  <aside class="sidebar">
+    <div class="brand"><span aria-hidden="true">P</span><strong>PS DevTools</strong></div>
     <nav aria-label="控制台页面">
-      <a href="#overview">概览</a>
-      <a href="#services">服务与运维</a>
-      <a href="#config">配置</a>
-      <a href="#calls">调用观测</a>
-      <a href="#health">系统自检</a>
+      <a href="#overview"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>概览</a>
+      <a href="#services"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="1.6" fill="currentColor"/><circle cx="15" cy="12" r="1.6" fill="currentColor"/><circle cx="7" cy="18" r="1.6" fill="currentColor"/></svg>服务与运维</a>
+      <a href="#config"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/></svg>配置</a>
+      <a href="#calls"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 20h18M6 16v4M10 11v9M14 7v13M18 13v7"/></svg>调用观测</a>
+      <a href="#health"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 8-4-16-3 8H2"/></svg>系统自检</a>
     </nav>
+    <div id="session"></div>
+  </aside>
+  <main>
+    <p id="page-error" role="alert"></p>
     <section id="overview" hidden>
       <div class="section-heading"><h1>运行概览</h1><button id="overview-refresh">刷新</button></div>
       <dl id="runtime" class="metrics"></dl>
-      <h2>配置状态</h2>
-      <dl id="overview-config" class="metrics"></dl>
-      <h2>调用审计</h2>
-      <dl id="audit-stats" class="metrics"></dl>
+      <div class="overview-panels">
+        <div>
+          <h2>配置状态</h2>
+          <dl id="overview-config" class="metrics"></dl>
+        </div>
+        <div>
+          <h2>调用审计</h2>
+          <dl id="audit-stats" class="metrics"></dl>
+        </div>
+      </div>
       <h2>Flow 触发记录</h2>
       <p class="notice">“已受理”仅表示 Flow 接受了触发请求。</p>
-      <div id="flow-history" class="table-frame"></div>
+      <div id="flow-history" class="table-frame" tabindex="0" role="region" aria-label="Flow 触发记录"></div>
     </section>
     <section id="services" hidden>
       <div class="section-heading"><h1>服务与运维</h1><button id="services-refresh">刷新</button></div>
-      <div id="service-status" class="table-frame"></div>
+      <div id="service-status" class="table-frame" tabindex="0" role="region" aria-label="服务进程状态"></div>
       <h2>运行时版本</h2>
-      <div id="service-runtime" class="table-frame"></div>
+      <div id="service-runtime" class="table-frame" tabindex="0" role="region" aria-label="运行时版本"></div>
       <h2>进程日志</h2>
       <form id="logs-filter">
         <label>日志目标<select name="target" id="log-target" required></select></label>
@@ -65,7 +70,7 @@
         <p id="restart-status" role="status"></p>
       </div>
       <h2>运维审计</h2>
-      <div id="ops-audit" class="table-frame"></div>
+      <div id="ops-audit" class="table-frame" tabindex="0" role="region" aria-label="运维审计"></div>
       <button id="ops-audit-next" hidden>更早操作</button>
     </section>
     <section id="config" hidden>
@@ -87,10 +92,10 @@
       </form>
       <p id="config-message" role="status"></p>
       <h2>配置版本</h2>
-      <div id="versions" class="table-frame"></div>
+      <div id="versions" class="table-frame" tabindex="0" role="region" aria-label="配置版本"></div>
       <button id="versions-next" hidden>更早版本</button>
       <h2>管理审计</h2>
-      <div id="admin-audit" class="table-frame"></div>
+      <div id="admin-audit" class="table-frame" tabindex="0" role="region" aria-label="管理审计"></div>
       <button id="admin-audit-next" hidden>更早操作</button>
     </section>
     <section id="calls" hidden>
@@ -103,10 +108,15 @@
         <button type="submit">刷新统计</button>
       </form>
       <dl id="calls-totals" class="metrics"></dl>
+      <div class="ranking-panel">
+        <h2>工具调用量排行</h2>
+        <p id="calls-stats-status" role="status"></p>
+        <ol id="calls-ranking"></ol>
+      </div>
       <h2>按工具</h2>
-      <div id="calls-by-tool" class="table-frame"></div>
+      <div id="calls-by-tool" class="table-frame" tabindex="0" role="region" aria-label="按工具统计"></div>
       <h2>按调用身份</h2>
-      <div id="calls-by-actor" class="table-frame"></div>
+      <div id="calls-by-actor" class="table-frame" tabindex="0" role="region" aria-label="按调用身份统计"></div>
       <h2>调用明细</h2>
       <form id="calls-filter">
         <label>起始时间（本地）<input name="from" type="datetime-local"></label>
@@ -124,14 +134,13 @@
       </form>
       <p class="notice">默认查询最近 24 小时。身份表示 MCP Token 的配置名。</p>
       <p id="calls-status" role="status"></p>
-      <div id="calls-list" class="table-frame"></div>
+      <div id="calls-list" class="table-frame" tabindex="0" role="region" aria-label="调用明细"></div>
       <button id="calls-next" hidden>更早记录</button>
     </section>
     <section id="health" hidden>
       <div class="section-heading"><h1>系统自检</h1><button id="health-refresh">重新检测</button></div>
-      <div id="health-modules" class="table-frame"></div>
+      <div id="health-modules" class="table-frame" tabindex="0" role="region" aria-label="系统自检结果"></div>
     </section>
-    <p id="page-error" role="alert"></p>
   </main>
 </body>
 </html>

@@ -36,11 +36,25 @@ let serviceStatuses = [];
 let flowPreview;
 let flowGeneration = 0;
 let opsUpdating = false;
+let statsRequest = 0;
 
 function text(tag, value) {
   const node = document.createElement(tag);
   node.textContent = value ?? "—";
   return node;
+}
+
+function badge(label, tone = "neutral") {
+  const item = text("span", label);
+  item.className = "badge badge-" + tone;
+  return item;
+}
+
+function processBadge(state) {
+  const tone = state === "RUNNING" ? "ok" :
+    ["BACKOFF", "FATAL", "EXITED"].includes(state) ? "bad" :
+    ["STARTING", "STOPPING"].includes(state) ? "warn" : "neutral";
+  return badge(state || "状态未知", tone);
 }
 
 function formatDate(value) {
@@ -71,7 +85,9 @@ async function api(path, body) {
 function metrics(id, values) {
   get(id).replaceChildren(...values.map(([label, value]) => {
     const item = document.createElement("div");
-    item.append(text("dt", label), text("dd", value));
+    const detail = value instanceof HTMLElement ? document.createElement("dd") : text("dd", value);
+    if (value instanceof HTMLElement) detail.append(value);
+    item.append(text("dt", label), detail);
     return item;
   }));
 }
@@ -106,8 +122,10 @@ function configMetrics(id, snapshot) {
   const settings = live?.snapshot?.settings ?? live?.snapshot ?? snapshot.settings;
   metrics(id, [
     ["发布版本", snapshot.published ? version(snapshot.published.id) : labels[snapshot.publish_state]],
-    ["已发布行数上限", snapshot.published?.max_rows],
     ["生效版本", snapshot.supported ? version(live?.snapshot?.version) : "暂不支持"],
+    ["同步状态", badge(labels[live?.sync] ?? live?.sync ?? "状态未知",
+      live?.sync === "loaded" ? "ok" : live?.sync === "failed" ? "bad" : "neutral")],
+    ["已发布行数上限", snapshot.published?.max_rows],
     ["生效行数上限", snapshot.supported ? live?.snapshot?.max_rows : null],
     ["Redis 条目上限", settings?.redis_max_items],
     ["只读 API 超时（秒）", settings?.readonly_api_timeout_sec],
@@ -115,7 +133,6 @@ function configMetrics(id, snapshot) {
     ["停用工具", settings?.disabled_tools?.join("、") || "无"],
     ["TestBot 预留号段", settings?.testbot_ranges == null ? "沿用启动配置" :
       settings.testbot_ranges.length ? JSON.stringify(settings.testbot_ranges) : "全部停用"],
-    ["最近同步", labels[live?.sync] ?? live?.sync],
     ["尝试时间", formatDate(live?.checked_at)]
   ]);
 }
@@ -126,12 +143,13 @@ function auditMetrics(id, stats) {
     write_failed: "写入失败丢弃", closed: "关闭丢弃", prune_failed: "清理失败"
   };
   if (!stats) {
-    metrics(id, [["覆盖状态", "未启用"]]);
+    metrics(id, [["覆盖状态", badge("未启用")]]);
     return;
   }
   const counts = Object.entries(stats).filter(([, value]) => typeof value === "number")
     .map(([key, value]) => [fields[key] || key, value]);
-  metrics(id, [["覆盖状态", stats.degraded ? "降级 · 本进程存在审计缺口" : "尽力记录"], ...counts]);
+  metrics(id, [["覆盖状态", stats.degraded ? badge("降级 · 本进程存在审计缺口", "warn") :
+    badge("尽力记录")], ...counts]);
 }
 
 async function loadOverview() {
@@ -287,8 +305,8 @@ async function loadServiceStatus() {
   serviceStatuses = data.services ?? [];
   table("service-status", ["服务", "进程", "状态", "PID", "运行信息"], serviceStatuses.flatMap((entry) => {
     const rows = entry.processes ?? [];
-    return rows.length ? rows.map((item) => [entry.service, item.process, item.state, item.pid, item.detail])
-      : [[entry.service, "—", entry.status_error ? "查询失败" : "暂无进程", "—", "—"]];
+    return rows.length ? rows.map((item) => [entry.service, item.process, processBadge(item.state), item.pid, item.detail])
+      : [[entry.service, "—", entry.status_error ? badge("查询失败", "bad") : badge("暂无进程"), "—", "—"]];
   }));
   table("service-runtime", ["服务", "二进制", "Go 版本", "构建版本", "VCS 修订", "VCS 时间"], serviceStatuses.flatMap((entry) => {
     const binaries = entry.runtime?.binaries ?? [];
@@ -417,12 +435,44 @@ function percent(success, count) {
 }
 
 async function loadCallStats() {
+  const request = ++statsRequest;
+  const status = get("calls-stats-status");
+  const ranking = get("calls-ranking");
+  status.textContent = "正在加载统计…";
+  for (const id of ["calls-totals", "calls-ranking", "calls-by-tool", "calls-by-actor"]) {
+    get(id).replaceChildren();
+  }
   const hours = Number(get("stats-filter").elements.window.value);
   const to = new Date();
   const from = new Date(to.getTime() - hours * 3600000);
   const query = new URLSearchParams({from: from.toISOString(), to: to.toISOString()});
-  const data = await api("api/calls/stats?" + query);
-  const total = data.total ?? {};
+  let data;
+  try {
+    data = await api("api/calls/stats?" + query);
+  } catch (error) {
+    if (request === statsRequest) status.textContent = "统计加载失败：" + error.message;
+    return;
+  }
+  if (request !== statsRequest) return;
+  const total = data.total;
+  if (!total) {
+    status.textContent = "暂无统计数据";
+    return;
+  }
+  const tools = [...(data.by_tool ?? [])].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  const top = tools.filter((tool) => tool.count > 0).slice(0, 5);
+  status.textContent = top.length ? "" : "当前统计窗口暂无工具调用";
+  ranking.replaceChildren(...top.map(({name, count}) => {
+    const row = document.createElement("li");
+    const bar = document.createElement("progress");
+    bar.max = top[0].count;
+    bar.value = count;
+    bar.setAttribute("aria-hidden", "true");
+    const item = document.createElement("div");
+    item.append(text("span", name), text("strong", count), bar);
+    row.append(item);
+    return row;
+  }));
   metrics("calls-totals", [
     ["调用总数", total.count], ["成功率", percent(total.success, total.count)],
     ["工具错误", total.outcomes?.tool_error ?? 0], ["协议或参数错误", total.outcomes?.protocol_error ?? 0],
@@ -433,7 +483,7 @@ async function loadCallStats() {
     bucket.success, percent(bucket.success, bucket.count), bucket.outcomes?.tool_error ?? 0,
     bucket.outcomes?.protocol_error ?? 0, bucket.outcomes?.disabled ?? 0,
     bucket.avg_ms?.toFixed(1), bucket.p95_ms, bucket.max_ms]);
-  table("calls-by-tool", ["工具", ...columns], rows(data.by_tool));
+  table("calls-by-tool", ["工具", ...columns], rows(tools));
   table("calls-by-actor", ["调用身份", ...columns], rows(data.by_actor));
 }
 
@@ -444,7 +494,8 @@ async function loadObservability() {
 async function loadHealth() {
   const data = await api("api/health/modules");
   table("health-modules", ["模块", "状态", "模式", "检测耗时（ms）"], (data.modules ?? []).map((item) =>
-    [item.module, !item.enabled ? "未启用" : item.ok ? "正常" : "异常", item.mode, item.duration_ms]));
+    [item.module, !item.enabled ? badge("未启用") : item.ok === true ? badge("正常", "ok") :
+      item.ok === false ? badge("异常", "bad") : badge("状态未知"), item.mode, item.duration_ms]));
 }
 
 function readConfig(form) {

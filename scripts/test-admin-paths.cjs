@@ -9,6 +9,26 @@ const dir = join(__dirname, '../internal/adminconsole/static');
 const html = readFileSync(join(dir, 'index.html'), 'utf8');
 const script = readFileSync(join(dir, 'app.js'), 'utf8');
 
+test('sidebar keeps all five hash links with decorative icons', () => {
+  const nav = html.match(/<nav\b[^>]*>([\s\S]*?)<\/nav>/)[1];
+  const links = [...nav.matchAll(/<a href="#([^"]+)">([\s\S]*?)<\/a>/g)];
+  assert.deepEqual(links.map(([, hash]) => hash), ['overview', 'services', 'config', 'calls', 'health']);
+  for (const [, , content] of links) assert.match(content, /<svg[^>]+aria-hidden="true"/);
+});
+
+test('scrolling tables have keyboard focus and accessible names', () => {
+  const regions = [...html.matchAll(/<div\b[^>]*\bclass="table-frame"[^>]*>/g)].map(([tag]) => tag);
+  assert.ok(regions.length > 0);
+  const labels = new Set();
+  for (const region of regions) {
+    assert.match(region, /\btabindex="0"/, region);
+    assert.match(region, /\brole="region"/, region);
+    const name = region.match(/\baria-label="([^"\s][^"]*)"/)?.[1];
+    assert.ok(name && !labels.has(name), region);
+    labels.add(name);
+  }
+});
+
 for (const prefix of ['/ps-devtools/admin/', '/']) {
   const page = new URL(`${prefix}#overview`, 'https://dev.example.invalid');
   test(`console assets stay under ${prefix}`, () => {
@@ -23,8 +43,16 @@ for (const prefix of ['/ps-devtools/admin/', '/']) {
     const requests = [];
     const confirmations = [];
     let confirm = false;
+    let stats = {};
+    let statsOK = true;
+    const location = new URL(page);
     const node = () => ({
-      append() {}, replaceChildren() {}, setAttribute() {}, removeAttribute() {},
+      children: [], attributes: {},
+      append(...children) { this.children.push(...children); },
+      replaceChildren(...children) { this.children = children; this.textContent = ''; },
+      setAttribute(name, value) { this.attributes[name] = value; },
+      removeAttribute(name) { delete this.attributes[name]; },
+      createTHead: () => node(), createTBody: () => node(), insertRow: () => node(), insertCell: () => node(),
       reportValidity: () => true,
       elements: {
         maxRows: {valueAsNumber: 10},
@@ -37,13 +65,16 @@ for (const prefix of ['/ps-devtools/admin/', '/']) {
       }
     });
     const context = createContext({
-      URL, URLSearchParams, location: page,
+      URL, URLSearchParams, location, HTMLElement: class {},
       document: {
         getElementById(id) {
           if (!elements.has(id)) elements.set(id, {...node(), id});
           return elements.get(id);
         },
-        querySelector: node,
+        querySelector(selector) {
+          if (!elements.has(selector)) elements.set(selector, node());
+          return elements.get(selector);
+        },
         createElement: node
       },
       window: {
@@ -64,12 +95,14 @@ for (const prefix of ['/ps-devtools/admin/', '/']) {
           'config/versions': {next: 'next+page'},
           'config/publish': {id: 5},
           'config/rollback': {id: 6},
+          'calls/stats': stats,
           'ops/flow/plan': {output: 'DEPLOY_SERVER=frontend'},
           'ops/flow/start': {outcome: 'triggered', audit_recorded: true},
           'ops/processes/restart': {outcome: 'failed', audit_recorded: false},
           'ops/audit': {next: 'older+ops'}
         };
-        return {ok: endpoint !== 'ops/processes/restart', status: 502, json: async () => data[endpoint] ?? {}};
+        return {ok: endpoint === 'calls/stats' ? statsOK : endpoint !== 'ops/processes/restart',
+          status: 502, json: async () => data[endpoint] ?? {}};
       }
     });
     await runInContext(script, context);
@@ -138,5 +171,31 @@ for (const prefix of ['/ps-devtools/admin/', '/']) {
     assert.match(confirmations[3], /psl-be-room.*frontend/s);
     assert.equal(elements.get('restart-status').textContent, '执行失败。 运维审计未记录。');
     assert.equal(elements.get('page-error').textContent, '');
+
+    location.hash = 'calls';
+    stats = {total: {count: 10, success: 9}, by_tool: [
+      {name: 'small', count: 1}, {name: '<large>', count: 9}
+    ]};
+    await runInContext('showView()', context);
+    assert.equal(elements.get('nav a[href="#calls"]').attributes['aria-current'], 'page');
+    assert.equal(elements.get('nav a[href="#overview"]').attributes['aria-current'], undefined);
+    assert.equal(elements.get('overview').hidden, true);
+    const ranking = elements.get('calls-ranking');
+    const contents = (item) => [item.textContent, ...item.children.flatMap(contents)];
+    assert.deepEqual(contents(ranking).filter((value) => ['<large>', 'small'].includes(value)), ['<large>', 'small']);
+    assert.equal(ranking.children[0].children[0].children.at(-1).value, 9);
+    const totals = elements.get('calls-totals');
+    stats = {total: {count: 0, success: 0}, by_tool: null, by_actor: null};
+    elements.get('stats-filter').elements.window.value = '1';
+    await runInContext('loadCallStats()', context);
+    const {url} = requests.at(-1);
+    assert.equal(Date.parse(url.searchParams.get('to')) - Date.parse(url.searchParams.get('from')), 3600000);
+    assert.ok(contents(totals).includes(0));
+    assert.match(elements.get('calls-stats-status').textContent, /暂无/);
+    statsOK = false;
+    await runInContext('loadCallStats()', context);
+    assert.match(elements.get('calls-stats-status').textContent, /加载失败/);
+    assert.equal(totals.children.length, 0);
+    assert.equal(ranking.children.length, 0);
   });
 }
