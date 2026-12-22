@@ -36,11 +36,12 @@ type runtimeReader interface {
 }
 
 type serviceSummary struct {
-	Service      string                     `json:"service"`
-	Processes    []testdeploy.ProcessStatus `json:"processes"`
-	StatusError  string                     `json:"status_error,omitempty"`
-	Runtime      *runtimeSummary            `json:"runtime,omitempty"`
-	RuntimeError string                     `json:"runtime_error,omitempty"`
+	Service      string                        `json:"service"`
+	Processes    []testdeploy.InventoryProcess `json:"processes"`
+	LogSources   []string                      `json:"log_sources,omitempty"`
+	StatusError  string                        `json:"status_error,omitempty"`
+	Runtime      *runtimeSummary               `json:"runtime,omitempty"`
+	RuntimeError string                        `json:"runtime_error,omitempty"`
 }
 
 type runtimeSummary struct {
@@ -48,17 +49,38 @@ type runtimeSummary struct {
 }
 
 func (h *Handler) serviceStatus(w http.ResponseWriter, r *http.Request) {
-	names := []string{"psl-be-partystar", "psl-be-room", "ps-devtools-mcp"}
-	result := make([]serviceSummary, len(names))
 	ops := h.opts.Operations
 	ctx := r.Context()
+	var result []serviceSummary
+	if ops.Inventory != nil {
+		statuses := ops.Inventory.Status(ctx)
+		result = make([]serviceSummary, 0, len(statuses))
+		for _, status := range statuses {
+			item := serviceSummary{Service: status.Service, Processes: status.Processes, LogSources: status.LogSources}
+			if status.Error != nil {
+				item.StatusError = "status_failed"
+			} else if status.Quality == "partial" {
+				item.StatusError = "status_partial"
+			}
+			result = append(result, item)
+		}
+	} else {
+		result = legacyServiceStatus(ctx, ops.Processes)
+	}
+	addServiceRuntime(ctx, result, ops.Runtime)
+	writeJSON(w, http.StatusOK, map[string]any{"services": result})
+}
+
+func legacyServiceStatus(ctx context.Context, processes processOperations) []serviceSummary {
+	names := []string{"psl-be-partystar", "psl-be-room", "ps-devtools-mcp"}
+	result := make([]serviceSummary, len(names))
 	var pending sync.WaitGroup
 	for i, name := range names {
 		item := &result[i]
 		item.Service = name
-		item.Processes = []testdeploy.ProcessStatus{}
+		item.Processes = []testdeploy.InventoryProcess{}
 		pending.Go(func() {
-			if ops.Processes == nil {
+			if processes == nil {
 				item.StatusError = "status_unavailable"
 				return
 			}
@@ -66,51 +88,55 @@ func (h *Handler) serviceStatus(w http.ResponseWriter, r *http.Request) {
 			if name == "ps-devtools-mcp" {
 				selector = name
 			}
-			status, err := ops.Processes.Status(ctx, testdeploy.ProcessActionInput{Service: name, Processes: []string{selector}})
+			status, err := processes.Status(ctx, testdeploy.ProcessActionInput{Service: name, Processes: []string{selector}})
 			if err != nil {
 				item.StatusError = "status_failed"
 				return
 			}
+			if status.Quality == "partial" {
+				item.StatusError = "status_partial"
+			}
 			for _, process := range status.Processes {
 				process.Detail = cleanLogText(process.Detail)
-				item.Processes = append(item.Processes, process)
+				item.Processes = append(item.Processes, testdeploy.InventoryProcess{ProcessStatus: process})
 			}
-		})
-	}
-	if ops.Runtime != nil {
-		pending.Go(func() {
-			sources, err := ops.Runtime.ListRuntimeSources(ctx, testlogs.ListRuntimeSourcesInput{})
-			var runtimes sync.WaitGroup
-			for i := range result {
-				item := &result[i]
-				if err != nil {
-					item.RuntimeError = "runtime_sources_failed"
-					continue
-				}
-				if !slices.ContainsFunc(sources.Sources, func(s testlogs.SourceInfo) bool { return s.Name == item.Service }) {
-					continue
-				}
-				runtimes.Go(func() {
-					runtime, err := ops.Runtime.GetRuntime(ctx, testlogs.GetRuntimeInput{Source: item.Service})
-					if err != nil {
-						item.RuntimeError = "runtime_failed"
-						return
-					}
-					item.Runtime = &runtimeSummary{Binaries: make([]testlogs.BinaryInfo, 0, len(runtime.Binaries))}
-					for _, bin := range runtime.Binaries {
-						if bin.Error != "" {
-							bin.Error = "binary_metadata_unavailable"
-						}
-						bin.Name = filepath.Base(bin.Name)
-						item.Runtime.Binaries = append(item.Runtime.Binaries, bin)
-					}
-				})
-			}
-			runtimes.Wait()
 		})
 	}
 	pending.Wait()
-	writeJSON(w, http.StatusOK, map[string]any{"services": result})
+	return result
+}
+
+func addServiceRuntime(ctx context.Context, result []serviceSummary, reader runtimeReader) {
+	if reader != nil {
+		sources, err := reader.ListRuntimeSources(ctx, testlogs.ListRuntimeSourcesInput{})
+		var runtimes sync.WaitGroup
+		for i := range result {
+			item := &result[i]
+			if err != nil {
+				item.RuntimeError = "runtime_sources_failed"
+				continue
+			}
+			if !slices.ContainsFunc(sources.Sources, func(s testlogs.SourceInfo) bool { return s.Name == item.Service }) {
+				continue
+			}
+			runtimes.Go(func() {
+				runtime, err := reader.GetRuntime(ctx, testlogs.GetRuntimeInput{Source: item.Service})
+				if err != nil {
+					item.RuntimeError = "runtime_failed"
+					return
+				}
+				item.Runtime = &runtimeSummary{Binaries: make([]testlogs.BinaryInfo, 0, len(runtime.Binaries))}
+				for _, bin := range runtime.Binaries {
+					if bin.Error != "" {
+						bin.Error = "binary_metadata_unavailable"
+					}
+					bin.Name = filepath.Base(bin.Name)
+					item.Runtime.Binaries = append(item.Runtime.Binaries, bin)
+				}
+			})
+		}
+		runtimes.Wait()
+	}
 }
 
 func (h *Handler) logSources(w http.ResponseWriter, r *http.Request) {

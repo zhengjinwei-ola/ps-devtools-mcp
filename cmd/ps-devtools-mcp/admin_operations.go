@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"log"
+	"strings"
 
 	"github.com/olaola-chat/ps-devtools-mcp/internal/adminconsole"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/appconfig"
@@ -15,6 +17,17 @@ import (
 	"github.com/olaola-chat/ps-devtools-mcp/internal/testlogs"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/testredis"
 )
+
+func adminInventory(raw, supervisorMode string, services mcpserver.Services) (*testdeploy.Inventory, error) {
+	if strings.TrimSpace(raw) != "" && supervisorMode != "1" {
+		return nil, errors.New("PS_DEVTOOLS_SERVICE_INVENTORY_JSON requires PS_DEVTOOLS_SUPERVISOR_STATUS=1")
+	}
+	var approved []string
+	if logs, ok := services.ProcessLogs.(*processlogs.Service); ok {
+		approved, _ = logs.Sources()
+	}
+	return testdeploy.NewInventory(raw, approved)
+}
 
 func adminOperations(config appconfig.Config, services mcpserver.Services, db *sql.DB, logger *log.Logger) adminconsole.Operations {
 	ops := adminconsole.Operations{Processes: services.TestDeploy, Logger: logger}

@@ -560,11 +560,20 @@ restart_and_verify() {
 }
 
 print_process_statuses() {
-	local process
+	local process output code observed=0
 
 	for process in "${processes[@]}"; do
-		supervisorctl status "$process"
+		code=0
+		output=$(supervisorctl status "$process" 2>/dev/null) || code=$?
+		if [[ "$code" == 0 && -n "$output" ]] ||
+			[[ "$code" == 3 && "$output" =~ ^[^[:space:]]+[[:space:]]+(STOPPED|STARTING|STOPPING|BACKOFF|FATAL|EXITED)([[:space:]]|$) ]]; then
+			printf '%s\n' "$output"
+			observed=1
+		else
+			printf '%s UNKNOWN\n' "$process"
+		fi
 	done
+	((observed))
 }
 
 rollback() {

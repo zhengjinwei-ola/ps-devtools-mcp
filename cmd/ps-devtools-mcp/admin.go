@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -20,9 +21,26 @@ import (
 	"github.com/olaola-chat/ps-devtools-mcp/internal/httptransport"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/mcpinfo"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/mcpserver"
+	"github.com/olaola-chat/ps-devtools-mcp/internal/monitor"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/runtimeconfig"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/testdeploy"
 )
+
+func monitorDeviceAllowlist() monitor.DeviceAllowlist {
+	parse := func(key string) []string {
+		var devices []string
+		for name := range strings.SplitSeq(os.Getenv(key), ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				devices = append(devices, name)
+			}
+		}
+		return devices
+	}
+	return monitor.DeviceAllowlist{
+		Interfaces:   parse("PS_DEVTOOLS_MONITOR_INTERFACES"),
+		BlockDevices: parse("PS_DEVTOOLS_MONITOR_BLOCK_DEVICES"),
+	}
+}
 
 func serveHTTP(config appconfig.Config, services mcpserver.Services, history *testdeploy.Manager, logger *log.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -32,7 +50,11 @@ func serveHTTP(config appconfig.Config, services mcpserver.Services, history *te
 		return err
 	}
 	if settings.Socket == "" {
-		return runHTTP(ctx, config, mcpserver.New(services), logger)
+		return runHTTP(ctx, config, mcpserver.New(services), logger, nil)
+	}
+	inventory, err := adminInventory(os.Getenv("PS_DEVTOOLS_SERVICE_INVENTORY_JSON"), os.Getenv("PS_DEVTOOLS_SUPERVISOR_STATUS"), services)
+	if err != nil {
+		return err
 	}
 	db, err := openAdminDB(settings.MySQLDSN)
 	if err != nil {
@@ -57,8 +79,21 @@ func serveHTTP(config appconfig.Config, services mcpserver.Services, history *te
 	services.Snapshot = func() runtimeconfig.Snapshot { return state.Status().Snapshot }
 	server, toolNames := mcpserver.NewWithToolNames(services)
 	store = adminstore.New(db, toolNames...)
+	operations := adminOperations(config, services, db, logger)
+	if inventory != nil {
+		operations.Inventory = inventory
+	}
+	var sampler *monitor.Sampler
+	var traffic *monitor.HTTPMetrics
+	var monitorReader adminconsole.MonitorReader
+	if os.Getenv("PS_DEVTOOLS_MONITOR") == "1" {
+		traffic = &monitor.HTTPMetrics{}
+		sampler = monitor.New(monitor.NewSystemProvider(monitorDeviceAllowlist()), operations.MonitorTargets, monitor.NewSelfProbe(db, traffic))
+		monitorReader = sampler
+	}
 	handler, err := adminconsole.New(adminconsole.Options{
-		Operations: adminOperations(config, services, db, logger),
+		Operations: operations,
+		Monitor:    monitorReader,
 		Origin:     settings.Origin,
 		LocalToken: settings.LocalToken,
 		Store:      store, Supported: true, BaselineRows: runtimeconfig.MaxRows,
@@ -106,7 +141,19 @@ func serveHTTP(config appconfig.Config, services mcpserver.Services, history *te
 			_ = admin.Close()
 		}
 	}()
-	return runHTTP(ctx, config, server, logger)
+	if sampler != nil {
+		monitorCtx, cancelMonitor := context.WithCancel(ctx)
+		monitorDone := make(chan struct{})
+		go func() {
+			defer close(monitorDone)
+			sampler.Run(monitorCtx)
+		}()
+		defer func() {
+			cancelMonitor()
+			<-monitorDone
+		}()
+	}
+	return runHTTP(ctx, config, server, logger, traffic)
 }
 
 func pollConfig(ctx context.Context, state *runtimeconfig.State) {

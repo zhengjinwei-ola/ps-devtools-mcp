@@ -51,7 +51,14 @@ func (stubDeployService) Deploy(context.Context, testdeploy.DeploymentInput) (te
 	return testdeploy.CommandOutput{}, nil
 }
 func (stubDeployService) Status(context.Context, testdeploy.ProcessActionInput) (testdeploy.ProcessStatusOutput, error) {
-	return testdeploy.ProcessStatusOutput{}, nil
+	return testdeploy.ProcessStatusOutput{
+		Quality: "partial",
+		Processes: []testdeploy.ProcessStatus{
+			{Process: "room.http", State: "RUNNING", PID: 12},
+			{Process: "room.rpc", State: "STOPPED"},
+			{Process: "room.cmd.worker", State: "UNKNOWN"},
+		},
+	}, nil
 }
 func (stubDeployService) Restart(context.Context, testdeploy.ProcessActionInput) (testdeploy.RestartProcessesOutput, error) {
 	return testdeploy.RestartProcessesOutput{}, nil
@@ -116,6 +123,17 @@ func TestQueryTestDBToolCanBeCalledOverMCP(t *testing.T) {
 	}
 	if result.IsError || service.calls != 1 {
 		t.Fatalf("result error = %v, service calls = %d", result.IsError, service.calls)
+	}
+	status, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "get_test_process_status",
+		Arguments: map[string]any{"service": "psl-be-room", "processes": []string{"all"}},
+	})
+	if err != nil || status.IsError {
+		t.Fatalf("status tool = %v, error = %v", status, err)
+	}
+	payload, err := json.Marshal(status.StructuredContent)
+	if err != nil || string(payload) != `{"processes":[{"pid":12,"process":"room.http","state":"RUNNING"},{"process":"room.rpc","state":"STOPPED"},{"process":"room.cmd.worker","state":"UNKNOWN"}],"quality":"partial"}` {
+		t.Fatalf("status payload = %s, error = %v", payload, err)
 	}
 	wantTools := map[string]bool{
 		"query_test_db": false, "query_test_redis": false, "get_test_user_snapshot": false,

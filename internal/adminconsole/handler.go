@@ -40,6 +40,7 @@ type Store interface {
 
 type Options struct {
 	Operations           Operations
+	Monitor              MonitorReader
 	Origin               string
 	LocalToken           string
 	Store                Store
@@ -54,9 +55,10 @@ type Options struct {
 }
 
 type Handler struct {
-	opts       Options
-	routes     *http.ServeMux
-	csrfSecret [32]byte
+	opts         Options
+	routes       *http.ServeMux
+	csrfSecret   [32]byte
+	monitorReads chan struct{}
 }
 
 func New(opts Options) (*Handler, error) {
@@ -76,7 +78,7 @@ func New(opts Options) (*Handler, error) {
 		return name == "get_mcp_info"
 	})
 	slices.Sort(opts.ToolNames)
-	h := &Handler{opts: opts, routes: http.NewServeMux()}
+	h := &Handler{opts: opts, routes: http.NewServeMux(), monitorReads: make(chan struct{}, 16)}
 	if _, err := rand.Read(h.csrfSecret[:]); err != nil {
 		return nil, err
 	}
@@ -95,6 +97,8 @@ func New(opts Options) (*Handler, error) {
 	h.routes.HandleFunc("GET /api/calls", h.calls)
 	h.routes.HandleFunc("GET /api/calls/stats", h.callStats)
 	h.routes.HandleFunc("GET /api/services/status", h.serviceStatus)
+	h.routes.HandleFunc("GET /api/monitor/snapshot", h.monitorSnapshot)
+	h.routes.HandleFunc("GET /api/monitor/history", h.monitorHistory)
 	h.routes.HandleFunc("GET /api/logs/sources", h.logSources)
 	h.routes.HandleFunc("GET /api/logs/tail", h.logTail)
 	h.routes.HandleFunc("GET /api/ops/flow/services", h.flowServices)

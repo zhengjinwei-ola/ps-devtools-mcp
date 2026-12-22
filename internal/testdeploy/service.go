@@ -51,14 +51,16 @@ type ProcessActionInput struct {
 }
 
 type ProcessStatus struct {
-	Process string `json:"process"`
-	State   string `json:"state"`
-	PID     int    `json:"pid,omitempty"`
-	Detail  string `json:"detail,omitempty"`
+	Process        string         `json:"process"`
+	State          string         `json:"state"`
+	PID            int            `json:"pid,omitempty"`
+	Detail         string         `json:"detail,omitempty"`
+	ObservedUptime *time.Duration `json:"-"`
 }
 
 type ProcessStatusOutput struct {
 	Processes []ProcessStatus `json:"processes"`
+	Quality   string          `json:"quality,omitempty"`
 }
 
 type RestartProcessesOutput struct {
@@ -170,10 +172,18 @@ func (c *commandOutputCapture) Bytes() []byte {
 }
 
 type Service struct {
-	runner   Runner
-	logger   *log.Logger
-	notifier DeploymentNotifier
-	smoke    *SmokeChecker
+	runner           Runner
+	logger           *log.Logger
+	notifier         DeploymentNotifier
+	smoke            *SmokeChecker
+	supervisorStatus bool
+}
+
+// NewServiceWithSupervisorStatus enables the fixed, read-only Supervisor query.
+func NewServiceWithSupervisorStatus(logger *log.Logger) *Service {
+	s := NewService(logger)
+	s.supervisorStatus = true
+	return s
 }
 
 func NewService(logger *log.Logger) *Service {
@@ -227,6 +237,12 @@ func (s *Service) Plan(ctx context.Context, input DeploymentInput) (CommandOutpu
 func (s *Service) Status(ctx context.Context, input ProcessActionInput) (ProcessStatusOutput, error) {
 	if err := validateProcessAction(input); err != nil {
 		return ProcessStatusOutput{}, err
+	}
+	if s.supervisorStatus {
+		return readSupervisorStatus(ctx, supervisorStatusPath, input)
+	}
+	if runner, ok := s.runner.(commandRunner); ok {
+		return readLegacyStatus(ctx, runner.path, input)
 	}
 	output, err := s.runner.Run(ctx, nil, append([]string{"status", input.Service}, input.Processes...)...)
 	if err != nil {

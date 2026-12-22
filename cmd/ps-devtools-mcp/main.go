@@ -14,6 +14,7 @@ import (
 	"github.com/olaola-chat/ps-devtools-mcp/internal/httptransport"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/mcpinfo"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/mcpserver"
+	"github.com/olaola-chat/ps-devtools-mcp/internal/monitor"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/processlogs"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/redisinspect"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/testapi"
@@ -98,6 +99,9 @@ func main() {
 	}
 	redisService := testredis.NewService(redisClient, logger)
 	processService := testdeploy.NewService(logger)
+	if os.Getenv("PS_DEVTOOLS_SUPERVISOR_STATUS") == "1" {
+		processService = testdeploy.NewServiceWithSupervisorStatus(logger)
+	}
 	// Keep the legacy history reader without wiring a local deployment runner.
 	deployManager := testdeploy.NewManager(nil)
 	if config.DeployHistoryPath != "" {
@@ -193,7 +197,7 @@ func main() {
 	}
 }
 
-func runHTTP(ctx context.Context, config appconfig.Config, server *mcp.Server, logger *log.Logger) error {
+func runHTTP(ctx context.Context, config appconfig.Config, server *mcp.Server, logger *log.Logger, traffic *monitor.HTTPMetrics) error {
 	tokens := make(map[string]string, len(config.AuthTokens)+1)
 	for name, token := range config.AuthTokens {
 		tokens[name] = token
@@ -202,6 +206,9 @@ func runHTTP(ctx context.Context, config appconfig.Config, server *mcp.Server, l
 		tokens["legacy"] = config.AuthToken
 	}
 	handler := httptransport.NewHandler(server, tokens, config.MaxConcurrent, logger)
+	if traffic != nil {
+		handler = traffic.Wrap(handler)
+	}
 	httpServer := &http.Server{
 		Addr:              config.ListenAddress,
 		Handler:           handler,

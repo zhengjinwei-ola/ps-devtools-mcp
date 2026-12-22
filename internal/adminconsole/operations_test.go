@@ -92,6 +92,8 @@ func TestAdminOperations(t *testing.T) {
 	}
 	const target = `{"service":"psl-be-room","processes":["http"]}`
 	request("GET", "/api/services/status", "", "viewer", false, 200, `"status_error":"status_failed"`)
+	request("GET", "/api/services/status", "", "viewer", false, 200,
+		`{"services":[{"service":"psl-be-partystar","processes":[{"process":"all","state":"RUNNING"}]},{"service":"psl-be-room","processes":[],"status_error":"status_failed"},{"service":"ps-devtools-mcp","processes":[{"process":"ps-devtools-mcp","state":"RUNNING"}]}]}`)
 	request("GET", "/api/health/modules", "", "viewer", false, 200, `"ok":false`)
 	request("GET", "/api/logs/tail?source=x&file=y", "", "viewer", false, 400, "invalid_log_target")
 	request("GET", "/api/ops/flow/plan?service=room&processes=http", "", "viewer", false, 200, "fixture plan")

@@ -50,10 +50,11 @@ function badge(label, tone = "neutral") {
   return item;
 }
 
-function processBadge(state) {
+function processBadge(state, expected) {
+  if (state === "STOPPED" && expected === "stopped") return badge("STOPPED · 预期停止");
   const tone = state === "RUNNING" ? "ok" :
     ["BACKOFF", "FATAL", "EXITED"].includes(state) ? "bad" :
-    ["STARTING", "STOPPING"].includes(state) ? "warn" : "neutral";
+    ["STARTING", "STOPPING", "STOPPED"].includes(state) ? "warn" : "neutral";
   return badge(state || "状态未知", tone);
 }
 
@@ -303,16 +304,18 @@ function renderRestartTargets() {
 async function loadServiceStatus() {
   const data = await api("api/services/status");
   serviceStatuses = data.services ?? [];
-  table("service-status", ["服务", "进程", "状态", "PID", "运行信息"], serviceStatuses.flatMap((entry) => {
+  table("service-status", ["服务", "分组", "进程", "状态", "PID", "运行信息"], serviceStatuses.flatMap((entry) => {
     const rows = entry.processes ?? [];
-    return rows.length ? rows.map((item) => [entry.service, item.process, processBadge(item.state), item.pid, item.detail])
-      : [[entry.service, "—", entry.status_error ? badge("查询失败", "bad") : badge("暂无进程"), "—", "—"]];
+    const processRows = rows.map((item) => [entry.service, item.group, item.process, processBadge(item.state, item.expected), item.pid, item.detail]);
+    if (entry.status_error === "status_partial") processRows.push([entry.service, "—", "—", badge("状态不完整", "warn"), "—", "—"]);
+    return processRows.length ? processRows
+      : [[entry.service, "—", "—", entry.status_error ? badge("查询失败", "bad") : badge("暂无进程"), "—", "—"]];
   }));
   table("service-runtime", ["服务", "二进制", "Go 版本", "构建版本", "VCS 修订", "VCS 时间"], serviceStatuses.flatMap((entry) => {
     const binaries = entry.runtime?.binaries ?? [];
     return binaries.length ? binaries.map((item) => [entry.service, item.name, item.go_version,
       item.version, item.vcs_revision, formatDate(item.vcs_time)])
-      : [[entry.service, entry.runtime_error ? "查询失败" : "暂无运行时信息"]];
+      : [[entry.service, "版本未核验"]];
   }));
   setChoices("restart-service", serviceStatuses.filter((row) =>
     ["psl-be-partystar", "psl-be-room"].includes(row.service) && row.processes?.length)

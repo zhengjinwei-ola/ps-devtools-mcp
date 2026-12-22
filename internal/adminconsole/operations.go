@@ -30,11 +30,14 @@ type operationStore interface {
 
 type Operations struct {
 	Processes processOperations
-	Flow      flowOperations
-	Logs      processLogReader
-	Runtime   runtimeReader
-	Probes    []ModuleProbe
-	Logger    *log.Logger
+	Inventory interface {
+		Status(context.Context) []testdeploy.InventoryStatus
+	}
+	Flow    flowOperations
+	Logs    processLogReader
+	Runtime runtimeReader
+	Probes  []ModuleProbe
+	Logger  *log.Logger
 }
 
 func (h *Handler) flowServices(w http.ResponseWriter, r *http.Request) {

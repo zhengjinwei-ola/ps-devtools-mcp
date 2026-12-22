@@ -135,3 +135,14 @@ ps-devtools-mcp/scripts/deploy-server.sh
 3. 增加该服务的进程选择器与 Supervisor 配置发现约定。
 
 不接受命令行传入任意仓库路径、目标目录、构建命令或 hook，避免 AI 接入后退化为远程任意命令执行器。
+## Supervisor 状态脚本同步
+
+默认沿用已配置的部署脚本。只有设置 `PS_DEVTOOLS_SUPERVISOR_STATUS=1` 才使用固定的 `/usr/bin/supervisorctl status` 批量读取。启用前需确认现有服务身份可以直接执行只读查询。
+
+可在启用管理控制台的 HTTP 进程私有环境中设置 `PS_DEVTOOLS_SERVICE_INVENTORY_JSON`，同时启用上述批量读取开关。该 JSON 数组替换 Web 状态页的服务目录，例如 `[{"service":"demo","exact":["demo.http"],"prefixes":["demo.cmd."],"expected_stopped":["demo.cmd.worker"],"log_sources":[]}]`。缺省沿用原三个服务及旧脚本回退。规则按完整 Supervisor 名称匹配，前缀采用以点结尾的字面量。重复服务或重叠的匹配规则会使启动失败。日志映射只接受现有进程日志配置中登记的源名。目录供 Web 状态展示使用，MCP 状态、重启及发布继续使用原有校验。
+
+`status` 分支会继续查询非运行进程之后的项目，单项查询失败输出 `UNKNOWN`。运行机器上的状态脚本与 Go 二进制分别发布。同步前后应分别核对脚本 SHA-256 与经验证的版本，并复验混合状态；旧脚本中断时 Go 会根据授权清单标记缺项，清单不可用时标记结果不完整。回退脚本时应恢复此前核验的版本。
+
+## 控制台指标采集
+
+在启用管理控制台的 HTTP 进程私有环境中设置 `PS_DEVTOOLS_MONITOR=1`，即可由同一个后台采集器向 `api/monitor/snapshot` 和 `api/monitor/history` 提供数据。Linux 进程指标需要 Supervisor 运行时长与 procfs 启动时间吻合。网卡或整块设备速率通过 `PS_DEVTOOLS_MONITOR_INTERFACES` 和 `PS_DEVTOOLS_MONITOR_BLOCK_DEVICES` 单独批准，值为以逗号分隔的设备名。缺省速率为空。历史存于内存，实例重启后从新样本开始。移除采集开关即可停用采集。
