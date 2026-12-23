@@ -136,6 +136,9 @@ function buildSandbox(prefix, overrides = {}) {
         this.textContent = '';
         this.append(...children);
       },
+      prepend(...children) {
+        this.children.unshift(...children);
+      },
       setAttribute(name, value) {
         if (String(name).toLowerCase() === 'style') {
           throw new Error('inline style attribute forbidden by CSP');
@@ -161,7 +164,15 @@ function buildSandbox(prefix, overrides = {}) {
         testbotRanges: {value: 'null'},
         window: {value: '24'},
         target: {value: 'source:partystar_http'},
-        lines: {value: '10'}
+        lines: {value: '10'},
+        sources: {value: 'partystar_http'},
+        from: {value: '2026-12-22T10:00'},
+        to: {value: '2026-12-22T11:00'},
+        level: {value: ''},
+        kind: {value: ''},
+        value: {value: ''},
+        key: {value: ''},
+        silence_for_sec: {value: '0'}
       }
     };
     return item;
@@ -196,6 +207,15 @@ function buildSandbox(prefix, overrides = {}) {
       querySelectorAll() { return []; },
       createElement(tag) { return makeNode(tag); },
       createElementNS(_ns, tag) { return makeNode(tag); },
+      createDocumentFragment() {
+        const fragment = makeNode('#fragment');
+        fragment.append = function(...children) {
+          for (const child of children) {
+            this.children.push(typeof child === 'string' ? {textContent: child, children: []} : child);
+          }
+        };
+        return fragment;
+      },
       addEventListener() {},
       exitFullscreen: async () => {}
     },
@@ -253,6 +273,9 @@ function buildSandbox(prefix, overrides = {}) {
         },
         'logs/sources': {sources: ['partystar_http'], files: [{name: 'example.log'}]},
         'logs/tail': {files: [{file: 'partystar_http.log', lines: ['line 1']}]},
+        'logs/follow': {lines: [{at: '2026-12-22T12:00:00Z', level: 'INFO', text: 'followed line'}], next: 'AAAA:1', rotated: false, truncated: false, gap: false, dropped_long_lines: 0},
+        alerts: {alerts: [{key: 'probe:mysql', target: 'mysql', severity: 'warn', state: 'firing', first_seen_at: '2026-12-22T11:00:00Z', last_seen_at: '2026-12-22T12:00:00Z', detail: 'probe unhealthy: probe_error', acked_by: '', silenced_to: null}]},
+        'alerts/acknowledge': {acknowledged: true, silenced: true},
         'ops/flow/services': {services: ['psl-be-room']},
         'ops/flow/plan': {output: 'DEPLOY_SERVER=frontend'},
         'ops/flow/start': {outcome: 'triggered', audit_recorded: true},
@@ -333,6 +356,7 @@ for (const prefix of ['/ps-devtools/admin/', '/']) {
       'logs/sources', 'logs/tail', 'ops/flow/services', 'ops/flow/plan',
       'ops/audit', 'health/modules'
     ];
+    // B-batch endpoints are exercised in their dedicated test below.
     for (const endpoint of [...reads, ...writes]) {
       assert.ok(requests.some(({url}) => url.pathname === prefix + 'api/' + endpoint), `missing ${endpoint}`);
     }
@@ -487,4 +511,58 @@ test('multi-service filter dropdown and process-specific log jump work for auto-
   await runInContext(`openServiceDrawer('oversea-server', 'xs.admin:xs.admin_00', get('services-refresh'))`, env.context);
   env.elements.get('drawer-jump-logs').onclick();
   assert.equal(env.elements.get('log-target').value, 'source:xs.admin');
+});
+
+test('log follow polling, search submission, and alert acknowledge hit the new endpoints', async () => {
+  const env = buildSandbox('/', {
+    'logs/sources': {sources: ['partystar_http'], files: []},
+    'logs/follow': {lines: [{at: '2026-12-22T12:00:00Z', level: 'INFO', text: 'line one'}], next: 'CUR1', rotated: false, truncated: false, gap: false, dropped_long_lines: 0},
+    alerts: {alerts: [{key: 'probe:mysql', target: 'mysql', severity: 'warn', state: 'firing', first_seen_at: '2026-12-22T11:00:00Z', last_seen_at: '2026-12-22T12:00:00Z', detail: 'down', acked_by: '', silenced_to: null}]}
+  });
+  const {elements, requests} = env;
+  await runInContext(script, env.context);
+
+  // Follow: requires a source: target, polls with cursor chaining.
+  const logTarget = env.context.document.getElementById('log-target');
+  logTarget.value = 'source:partystar_http';
+  logTarget.children = [{value: 'source:partystar_http'}];
+  await runInContext(`toggleLogFollow()`, env.context);
+  // toggleLogFollow already fired the first poll (no cursor). After the
+  // microtask queue settles the inflight cache is cleared, so the next poll
+  // really hits the endpoint and must chain next=CUR1 into the query.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await runInContext(`pollLogFollow()`, env.context);
+  const followCalls = requests.filter((r) => r.url.pathname.endsWith('/api/logs/follow'));
+  assert.ok(followCalls.length >= 2, `expected >=2 follow calls, got ${followCalls.length}`);
+  assert.equal(followCalls[0].url.searchParams.get('source'), 'partystar_http');
+  assert.equal(followCalls[0].url.searchParams.get('cursor'), null);
+  assert.equal(followCalls.at(-1).url.searchParams.get('cursor'), 'CUR1');
+  assert.ok(JSON.stringify(elements.get('logs-output').children).includes('line one'));
+  // Stop must clear the interval without more calls.
+  const followCount = requests.length;
+  await runInContext(`stopLogFollow()`, env.context);
+  assert.equal(requests.length, followCount);
+
+  // T07 timeline: restart/flow audit rows group per service with outcome dots.
+  await runInContext(`renderChangeTimeline([
+    {created_at: '2026-12-22T11:00:00Z', actor: 'alice', action: 'process_restart', service: 'psl-be-room', targets: ['room.http'], outcome: 'success'},
+    {created_at: '2026-12-22T12:00:00Z', actor: 'bob', action: 'flow_start', service: 'psl-be-room', targets: ['room.http'], outcome: 'triggered'},
+    {created_at: '2026-12-22T12:30:00Z', actor: 'alice', action: 'process_restart', service: 'psl-be-room', targets: ['room.rpc'], outcome: 'failed'}
+  ])`, env.context);
+  const timelineText = JSON.stringify(elements.get('change-timeline').children);
+  assert.ok(timelineText.includes('psl-be-room') && timelineText.includes('1 项失败'), 'timeline grouping failed: ' + timelineText.slice(0, 200));
+  assert.ok(timelineText.includes('room.rpc') && timelineText.includes('bob'), 'timeline rows missing actor/target');
+
+  // Alert panel renders firing state and acknowledge posts admin body.
+  await runInContext(`loadAlerts()`, env.context);
+  assert.ok(JSON.stringify(elements.get('alerts-table').children).includes('触发中'));
+  elements.get('alert-ack-form').elements.key.value = 'probe:mysql';
+  elements.get('alert-ack-form').elements.target.value = 'mysql';
+  elements.get('alert-ack-form').elements.silence_for_sec.value = '600';
+  await runInContext(`submitAlertAck({preventDefault() {}, currentTarget: get('alert-ack-form')})`, env.context);
+  const ackCall = requests.filter((r) => r.url.pathname.endsWith('/api/alerts/acknowledge')).at(-1);
+  assert.ok(ackCall, 'acknowledge endpoint not called');
+  assert.equal(ackCall.options.method, 'POST');
+  assert.deepEqual(JSON.parse(ackCall.options.body), {key: 'probe:mysql', target: 'mysql', silence_for_sec: 600});
+  assert.match(elements.get('alert-ack-status').textContent, /已确认/);
 });

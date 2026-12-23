@@ -478,6 +478,24 @@ html[data-theme="light"] .chart-box {
   font-size: 12.5px;
 }
 .event-time { color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.change-timeline-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.change-timeline-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-size: 12.5px;
+}
+.change-timeline-row span:nth-child(3) { font-weight: 600; min-width: 84px; }
+.change-timeline-row span:nth-child(4) { color: var(--muted); flex: 1; min-width: 120px; }
 
 .overview-panels, .calls-visual-grid, .ops-split {
   display: grid;

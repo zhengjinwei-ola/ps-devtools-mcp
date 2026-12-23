@@ -239,9 +239,31 @@
               <label class="grow-field">日志目标<select name="target" id="log-target" required></select></label>
               <label>尾读行数<input name="lines" type="number" min="10" max="200" value="100" required></label>
               <button type="submit" class="primary">读取</button>
+              <button id="logs-follow-toggle" type="button" class="ghost-btn">跟随</button>
             </form>
             <p id="logs-status" role="status"></p>
             <div id="logs-output"></div>
+            <h2>日志检索（admin）</h2>
+            <form id="log-search-form">
+              <label class="grow-field">日志源（逗号分隔）<input name="sources" placeholder="如 partystar_http, room.http" required></label>
+              <label>起始（UTC）<input name="from" type="datetime-local" required></label>
+              <label>结束（UTC）<input name="to" type="datetime-local" required></label>
+              <label>级别<select name="level">
+                <option value="">全部</option>
+                <option>INFO</option><option>WARN</option><option>ERROR</option><option>FATAL</option>
+              </select></label>
+              <label>匹配类型<select name="kind">
+                <option value="">关键词</option>
+                <option value="keyword">keyword</option>
+                <option value="uid">uid</option>
+                <option value="rid">rid</option>
+                <option value="trace">trace</option>
+              </select></label>
+              <label class="grow-field">匹配值<input name="value" placeholder="如 1001 或 R9"></label>
+              <button type="submit" class="primary">检索</button>
+            </form>
+            <p id="log-search-status" role="status"></p>
+            <div id="log-search-output"></div>
           </div>
 
           <div class="panel ops-actions-panel">
@@ -270,6 +292,20 @@
         <h2>运维审计</h2>
         <div id="ops-audit" class="table-frame" tabindex="0" role="region" aria-label="运维审计"></div>
         <button id="ops-audit-next" type="button" hidden>更早操作</button>
+
+        <h2>变更时间线（重启 / 发布）</h2>
+        <div id="change-timeline" class="service-matrix" role="region" aria-label="变更时间线"></div>
+
+        <h2>告警中心</h2>
+        <p id="alerts-status" role="status"></p>
+        <div id="alerts-table" class="table-frame" tabindex="0" role="region" aria-label="告警列表"></div>
+        <form id="alert-ack-form">
+          <label>规则键<input name="key" required></label>
+          <label>目标<input name="target" required></label>
+          <label>静默（秒，0 为不静默）<input name="silence_for_sec" type="number" min="0" max="86400" value="0"></label>
+          <button type="submit" class="primary">确认 / 静默</button>
+        </form>
+        <p id="alert-ack-status" role="status"></p>
       </section>
 
       <section id="config" hidden>

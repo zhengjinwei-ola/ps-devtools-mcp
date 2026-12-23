@@ -1634,6 +1634,142 @@ async function loadLogTail(form) {
   }
 }
 
+/* ---------------- T06 log follow & search ---------------- */
+
+let followState = {timer: 0, cursor: "", source: ""};
+
+function stopLogFollow() {
+  if (followState.timer) clearInterval(followState.timer);
+  followState = {timer: 0, cursor: "", source: ""};
+  const toggle = get("logs-follow-toggle");
+  if (toggle) toggle.textContent = "跟随";
+}
+
+function renderFollowOutput(out) {
+  const output = get("logs-output");
+  const status = get("logs-status");
+  const banners = [];
+  if (out.rotated || out.gap) banners.push("日志已轮转或截断，出现观测断点，已重新对齐到当前文件。");
+  if (out.truncated) banners.push(`超长行丢弃 ${out.dropped_long_lines} 条（超出行长上限）。`);
+  const fragment = document.createDocumentFragment();
+  for (const banner of banners) fragment.append(text("p", banner, "notice"));
+  if (out.lines?.length) {
+    fragment.append(text("pre", out.lines.map((line) => line.text).join("\n")));
+  } else if (!banners.length) {
+    fragment.append(text("p", "暂无新日志。", "notice"));
+  }
+  output.prepend(fragment);
+  status.textContent = `跟随中 · ${followState.source}`;
+}
+
+async function pollLogFollow() {
+  const query = new URLSearchParams({source: followState.source});
+  if (followState.cursor) query.set("cursor", followState.cursor);
+  try {
+    const out = await api("api/logs/follow?" + query);
+    followState.cursor = out.next;
+    renderFollowOutput(out);
+  } catch (error) {
+    get("logs-status").textContent = `跟随中断：${error.message}`;
+    stopLogFollow();
+  }
+}
+
+function toggleLogFollow() {
+  if (followState.timer) {
+    stopLogFollow();
+    get("logs-status").textContent = "已停止跟随。";
+    return;
+  }
+  const target = get("log-target")?.value || "";
+  if (!target.startsWith("source:")) {
+    get("logs-status").textContent = "跟随仅支持进程日志源（不支持裸文件）。";
+    return;
+  }
+  followState = {timer: 0, cursor: "", source: target.slice(7)};
+  get("logs-follow-toggle").textContent = "停止";
+  pollLogFollow();
+  followState.timer = setInterval(pollLogFollow, 2000);
+}
+
+async function submitLogSearch(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const toLocal = (value) => value ? new Date(value + "Z").toISOString() : "";
+  const body = {
+    sources: form.elements.sources.value.split(",").map((value) => value.trim()).filter(Boolean),
+    from: toLocal(form.elements.from.value),
+    to: toLocal(form.elements.to.value),
+    level: form.elements.level.value,
+    kind: form.elements.kind.value,
+    value: form.elements.value.value.trim()
+  };
+  const status = get("log-search-status");
+  status.textContent = "正在检索…";
+  try {
+    const out = await api("api/logs/search", body);
+    const rows = (out.items ?? []).map((item) => [
+      item.source, item.at ? formatShortTime(item.at) : "—", item.level || "—", item.text]);
+    table("log-search-output", ["源", "时间", "级别", "内容"], rows, "无匹配结果。");
+    const levelSummary = Object.entries(out.level_counts ?? {}).map(([level, count]) => `${level}×${count}`).join(" · ") || "无";
+    const errorSummary = (out.error_groups ?? []).slice(0, 5).map((group) => `${group.signature} ×${group.count}`).join("；");
+    status.textContent = `扫描 ${(out.scanned_bytes / 1024).toFixed(0)} KiB · ${levelSummary}` +
+      (out.truncated ? " · 结果已截断" : "") + (errorSummary ? ` · 高频错误：${errorSummary}` : "");
+  } catch (error) {
+    status.textContent = error.message;
+  }
+}
+
+/* ---------------- T09 alerts panel ---------------- */
+
+let alertsCache = [];
+
+async function loadAlerts() {
+  const status = get("alerts-status");
+  try {
+    const data = await api("api/alerts");
+    alertsCache = data.alerts ?? [];
+  } catch (error) {
+    status.textContent = error.message;
+    return;
+  }
+  const active = alertsCache.filter((alert) => alert.state !== "resolved");
+  status.textContent = active.length
+    ? `${active.filter((a) => a.state === "firing").length} 条触发中 / ${active.filter((a) => a.state === "pending").length} 条待确认观察`
+    : "当前无活跃告警。";
+  table("alerts-table", ["规则", "目标", "状态", "首次触发", "最近观测", "详情", "确认", "静默至"],
+    alertsCache.map((alert) => [
+      alert.key, alert.target,
+      alert.state === "firing" ? badge("触发中", "bad") :
+        alert.state === "pending" ? badge("观察中", "warn") :
+          alert.state === "resolved" ? badge("已恢复", "ok") : badge(alert.state),
+      alert.first_seen_at ? formatShortTime(alert.first_seen_at) : "—",
+      alert.last_seen_at ? formatShortTime(alert.last_seen_at) : "—",
+      alert.detail || "—",
+      alert.acked_by ? `${alert.acked_by} · ${formatShortTime(alert.acked_at)}` : "—",
+      alert.silenced_to ? formatShortTime(alert.silenced_to) : "—"
+    ]), "暂无告警记录。");
+}
+
+async function submitAlertAck(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const status = get("alert-ack-status");
+  try {
+    const result = await api("api/alerts/acknowledge", {
+      key: form.elements.key.value.trim(),
+      target: form.elements.target.value.trim(),
+      silence_for_sec: Number(form.elements.silence_for_sec.value) || 0
+    });
+    status.textContent = result.acknowledged
+      ? (result.silenced ? "已确认并静默。" : "已确认。")
+      : "未找到匹配的活跃告警（规则键 + 目标需完全一致）。";
+    await loadAlerts();
+  } catch (error) {
+    status.textContent = error.message;
+  }
+}
+
 function resetFlowPreview() {
   flowGeneration++;
   flowPreview = undefined;
@@ -1674,7 +1810,55 @@ function loadOpsAudit() {
     table("ops-audit", ["时间", "操作人", "操作", "服务", "目标", "结果", "详情"], items.map((item) =>
       [formatDate(item.created_at), item.actor, labels[item.action] || item.action, item.service,
         item.targets?.join("、"), labels[item.outcome] || item.outcome, item.detail]), empty);
+    renderChangeTimeline(items);
   });
+}
+
+/* ---------------- T07 change timeline ---------------- */
+
+// Merges ops-audit rows into a per-service chronological timeline: restart /
+// flow actions are grouped by target so operators see "what changed on this
+// service, when, by whom, and with what result" in one view.
+function renderChangeTimeline(items) {
+  const container = get("change-timeline");
+  if (!container) return;
+  const relevant = items.filter((item) =>
+    item.action === "process_restart" || item.action === "flow_start");
+  if (!relevant.length) {
+    container.replaceChildren(text("p", "暂无重启或发布记录（仅统计本实例审计到的操作）。", "notice"));
+    return;
+  }
+  const byService = new Map();
+  for (const item of relevant) {
+    const key = item.service || "—";
+    if (!byService.has(key)) byService.set(key, []);
+    byService.get(key).push(item);
+  }
+  const outcomeTone = {success: "ok", triggered: "ok", failed: "bad", unknown: "warn", canceled: "warn"};
+  container.replaceChildren(...[...byService.entries()].map(([service, entries]) => {
+    const card = text("div", "", "service-card");
+    const okCount = entries.filter((e) => outcomeTone[e.outcome] === "ok").length;
+    const badCount = entries.filter((e) => outcomeTone[e.outcome] === "bad").length;
+    const head = text("div", "", "service-card-head");
+    head.append(text("span", service, "service-card-title"),
+      badge(badCount ? `${badCount} 项失败` : `${okCount} 次成功`, badCount ? "bad" : "ok"));
+    const list = text("div", "", "change-timeline-list");
+    for (const entry of entries) {
+      const row = text("div", "", "change-timeline-row");
+      const tone = outcomeTone[entry.outcome] === "ok" ? "dot-ok" :
+        outcomeTone[entry.outcome] === "bad" ? "dot-bad" : "dot-warn";
+      row.append(
+        text("span", "", `dot ${tone}`),
+        text("span", formatDate(entry.created_at), "event-time"),
+        text("span", labels[entry.action] || entry.action),
+        text("span", (entry.targets ?? []).join("、") || "—"),
+        text("span", labels[entry.outcome] || entry.outcome),
+        text("span", entry.actor, "event-time"));
+      list.append(row);
+    }
+    card.append(head, list);
+    return card;
+  }));
 }
 
 async function loadServices() {
@@ -1980,7 +2164,10 @@ function showView() {
     else link.removeAttribute("aria-current");
   }
   return viewAction({overview: loadOverview, services: loadServices, config: loadConfig,
-    calls: loadObservability, health: loadHealth}[page]);
+    calls: loadObservability, health: loadHealth}[page]).finally(() => {
+    // Services page carries the ops panels (log workbench + alert center).
+    if (page === "services" && !get("alerts-table")?.children.length) loadAlerts();
+  });
 }
 
 async function backgroundTick() {
@@ -2136,6 +2323,9 @@ get("validate").onclick = async () => {
 
 get("services-refresh").onclick = () => viewAction(loadServices);
 get("health-refresh").onclick = () => viewAction(loadHealth);
+get("logs-follow-toggle").onclick = toggleLogFollow;
+get("log-search-form").onsubmit = submitLogSearch;
+get("alert-ack-form").onsubmit = submitAlertAck;
 get("logs-filter").onsubmit = (event) => {
   event.preventDefault();
   return loadLogTail(event.currentTarget);
