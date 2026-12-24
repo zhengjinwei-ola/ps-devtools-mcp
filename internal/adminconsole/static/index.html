@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>PS DevTools · 研发运维与可观测性中心</title>
   <link rel="stylesheet" href="./style.css">
+  <script src="./lab.js" defer></script>
   <script src="./app.js" defer></script>
 </head>
 <body>
@@ -22,6 +23,7 @@
       <a href="#config"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/></svg><span>配置中心</span></a>
       <a href="#calls"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 20h18M6 16v4M10 11v9M14 7v13M18 13v7"/></svg><span>调用观测</span></a>
       <a href="#health"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 8-4-16-3 8H2"/></svg><span>系统自检</span></a>
+      <a href="#lab"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 3h6m-5 0v7L4 19a1 1 0 0 0 1 2h14a1 1 0 0 0 1-2l-6-9V3M7 16h10"/></svg><span>Test Lab</span></a>
     </nav>
     <div class="sidebar-footer">
       <div id="session" class="session-badge">正在验证会话…</div>
@@ -528,6 +530,58 @@
         <dl id="health-summary" class="metrics"></dl>
         <h2>模块探针明细</h2>
         <div id="health-modules" class="table-frame" tabindex="0" role="region" aria-label="系统自检结果"></div>
+      </section>
+      <section id="lab" hidden>
+        <div class="section-heading"><h1>Test Lab</h1><button id="lab-refresh" type="button">刷新</button></div>
+        <div class="workbench-nav" role="group" aria-label="Test Lab 视图">
+          <button id="lab-bots-tab" type="button" aria-pressed="true">账号池</button>
+          <button id="lab-runs-tab" type="button" aria-pressed="false">测试任务</button>
+        </div>
+        <p id="lab-status" role="status"></p>
+        <section id="lab-bots" aria-label="账号池">
+          <form id="lab-bot-filter" class="lab-toolbar">
+            <label id="lab-query-label" hidden>查找角色 <input id="lab-query" type="search" maxlength="128"></label>
+            <label><input id="lab-free" type="checkbox">仅空闲</label>
+            <button type="submit">筛选</button>
+            <button id="lab-sample" type="button" hidden>刷新角色资料</button>
+          </form>
+          <div id="lab-bot-list" class="lab-list"></div>
+          <button id="lab-bot-next" type="button" hidden>下一页角色</button>
+          <form id="lab-edit" class="lab-toolbar" hidden>
+            <p id="lab-edit-target"></p>
+            <label>别名 <input id="lab-alias" maxlength="48"></label>
+            <label>标签（逗号分隔） <input id="lab-tags" maxlength="256"></label>
+            <label>备注 <input id="lab-note" maxlength="160"></label>
+            <button type="submit">保存</button><button id="lab-edit-close" type="button">关闭编辑</button>
+          </form>
+          <form id="lab-create" class="lab-toolbar" hidden>
+            <p id="lab-selection" role="status"></p>
+            <button id="lab-clear" type="button">清除选择</button>
+            <label>任务标题 <input id="lab-title" required maxlength="80"></label>
+            <label>调用预算 <input id="lab-budget" type="number" required min="1" max="64" value="16"></label>
+            <button type="submit" class="primary">预览并确认</button>
+          </form>
+          <details><summary>支持的设备配置</summary><ul id="lab-profiles"></ul></details>
+        </section>
+        <section id="lab-runs" aria-label="测试任务" hidden>
+          <div class="lab-split">
+            <div>
+              <h2>任务列表</h2>
+              <div id="lab-run-list" class="lab-list"></div>
+              <button id="lab-run-next" type="button" hidden>下一页任务</button>
+            </div>
+            <section id="lab-report" aria-labelledby="lab-report-title" hidden>
+              <h2 id="lab-report-title" tabindex="-1"></h2>
+              <p id="lab-run-meta"></p>
+              <div class="lab-toolbar">
+                <button id="lab-stop" type="button" hidden>停止任务</button>
+                <button id="lab-export" type="button" hidden>导出脱敏报告</button>
+              </div>
+              <div id="lab-steps" class="lab-list"></div>
+              <button id="lab-step-next" type="button" hidden>下一页步骤</button>
+            </section>
+          </div>
+        </section>
       </section>
     </main>
   </div>

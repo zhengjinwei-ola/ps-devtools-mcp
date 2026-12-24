@@ -2,6 +2,8 @@ package testbot
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/olaola-chat/ps-devtools-mcp/internal/testlab"
 )
 
 // Identity is returned by the enrollment adapter; its token is never a report field.
@@ -33,9 +37,19 @@ type mobileEnrollmentAdapter interface {
 type MobileEnrollmentInput struct{ Mobile, Password, Mode string }
 type MobileRun struct {
 	*Run
+	area         string
 	reserved     []PreflightRange
 	loginMobiles map[string]struct{}
 	mobiles      map[string]bool
+	labKey       []byte
+	fixedKey     [32]byte
+	labAccounts  map[string]labAccount
+	labSessions  map[string]labSession
+}
+
+type labAccount struct {
+	mobile string
+	key    [32]byte
 }
 
 func NewMobileRun(adapter mobileEnrollmentAdapter, area string, reserved []PreflightRange, code string) (*MobileRun, error) {
@@ -50,7 +64,96 @@ func NewMobileRun(adapter mobileEnrollmentAdapter, area string, reserved []Prefl
 		return nil, err
 	}
 	run.fixtures = nil
-	return &MobileRun{Run: run, reserved: append([]PreflightRange(nil), reserved...), mobiles: make(map[string]bool)}, nil
+	return &MobileRun{Run: run, area: area, reserved: append([]PreflightRange(nil), reserved...), mobiles: make(map[string]bool)}, nil
+}
+
+func labAccountIndex(secret []byte, area, mobile string) [32]byte {
+	area = strings.TrimLeft(strings.TrimPrefix(strings.TrimSpace(area), "+"), "0")
+	mobile = strings.TrimLeft(strings.TrimSpace(mobile), "0")
+	mac := hmac.New(sha256.New, secret)
+	_, _ = mac.Write([]byte("test-lab-account\x00" + area + "\x00" + mobile))
+	var key [32]byte
+	copy(key[:], mac.Sum(nil))
+	return key
+}
+
+// ConfigureLab enables coordination for existing and Lab sessions.
+func (r *MobileRun) ConfigureLab(store *testlab.Store, key []byte, fixedArea, fixedMobile string) error {
+	r.ConfigureLabUnavailable()
+	if store == nil || len(key) < 32 {
+		return testlab.ErrUnavailable
+	}
+	r.lab = store
+	r.labKey = append([]byte(nil), key...)
+	r.labGenerations = make(map[string]uint64)
+	r.labAccounts = make(map[string]labAccount)
+	r.labSessions = make(map[string]labSession)
+	if fixedArea != "" || fixedMobile != "" {
+		area := strings.TrimLeft(strings.TrimPrefix(strings.TrimSpace(fixedArea), "+"), "0")
+		mobile := strings.TrimLeft(strings.TrimSpace(fixedMobile), "0")
+		if !digits(area, 1, 4) || !digits(mobile, 6, 15) {
+			r.ConfigureLabUnavailable()
+			return testlab.ErrUnavailable
+		}
+		r.fixedKey = labAccountIndex(key, area, mobile)
+	}
+	return nil
+}
+
+func (r *MobileRun) ConfigureLabUnavailable() {
+	r.labRequired = true
+	r.lab = nil
+}
+
+func (r *MobileRun) LabSessionAuthorized(ctx context.Context, mobile string) bool {
+	if !digits(mobile, 6, 15) || mobile[0] == '0' {
+		return false
+	}
+	_, exact := r.loginMobiles[mobile]
+	return exact || containsPreflightRange(activePreflightRanges(ctx, r.reserved), mobile)
+}
+
+func (r *MobileRun) AuthorizeLabLogin(ctx context.Context, mobile string) ([32]byte, error) {
+	if r.lab == nil {
+		return [32]byte{}, testlab.ErrUnavailable
+	}
+	if !r.LabSessionAuthorized(ctx, mobile) {
+		return [32]byte{}, testlab.ErrSession
+	}
+	key := labAccountIndex(r.labKey, r.area, mobile)
+	if key == r.fixedKey {
+		return [32]byte{}, testlab.ErrBotConflict
+	}
+	return key, nil
+}
+
+// RegisterLabBot only accepts a successfully verified mobile enrollment.
+func (r *MobileRun) RegisterLabBot(ctx context.Context, botID string, in testlab.EditBotInput) (testlab.Bot, error) {
+	if r.lab == nil {
+		return testlab.Bot{}, testlab.ErrUnavailable
+	}
+	r.mu.Lock()
+	account, ok := r.labAccounts[botID]
+	identity := r.identities[botID]
+	generation := r.labGenerations[botID]
+	r.mu.Unlock()
+	if !ok || identity.UID == 0 || !r.LabSessionAuthorized(ctx, account.mobile) {
+		return testlab.Bot{}, testlab.ErrSession
+	}
+	if account.key == r.fixedKey {
+		return testlab.Bot{}, testlab.ErrBotConflict
+	}
+	return r.lab.RegisterBot(ctx, identity.UID, account.key, generation, in)
+}
+
+func (r *MobileRun) legacySessionAuthorized(ctx context.Context, botID string) bool {
+	if r.lab == nil {
+		return true
+	}
+	r.mu.Lock()
+	account, ok := r.labAccounts[botID]
+	r.mu.Unlock()
+	return ok && r.LabSessionAuthorized(ctx, account.mobile)
 }
 
 // ConfigureLoginMobiles loads exact additional login accounts at startup, before serving requests.
@@ -99,9 +202,24 @@ func (r *MobileRun) EnrollMobile(ctx context.Context, in MobileEnrollmentInput) 
 	if err := ctx.Err(); err != nil {
 		return RunBot{}, err
 	}
+	var accountKey [32]byte
+	if r.labRequired {
+		if r.lab == nil {
+			return RunBot{}, testlab.ErrUnavailable
+		}
+		accountKey = labAccountIndex(r.labKey, r.area, in.Mobile)
+		done, err := r.lab.BeginLegacyLogin(ctx, accountKey)
+		if err != nil {
+			return RunBot{}, err
+		}
+		defer done()
+	}
 	adapter := r.adapter.(mobileEnrollmentAdapter)
 	// Reserve the number before lookup so concurrent calls cannot both send SMS.
 	r.mu.Lock()
+	if r.lab != nil && mode == "login" && r.mobiles[in.Mobile] {
+		r.forgetRevokedSession(in.Mobile)
+	}
 	if r.mobiles[in.Mobile] {
 		r.mu.Unlock()
 		return RunBot{}, errors.New("mobile is already used by this run")
@@ -159,6 +277,14 @@ func (r *MobileRun) EnrollMobile(ctx context.Context, in MobileEnrollmentInput) 
 		r.record(botID, stage, "failed", started)
 		return RunBot{}, errors.New("registration/login failed")
 	}
+	var generation uint64
+	if r.lab != nil {
+		generation, err = r.lab.LegacyLoginGeneration(ctx, identity.UID, accountKey)
+		if err != nil {
+			r.record(botID, stage, "failed", started)
+			return RunBot{}, err
+		}
+	}
 	r.mu.Lock()
 	if r.uids[identity.UID] {
 		r.appendStep(botID, stage, "failed", started)
@@ -191,7 +317,31 @@ func (r *MobileRun) EnrollMobile(ctx context.Context, in MobileEnrollmentInput) 
 	defer r.mu.Unlock()
 	r.identities[botID] = identity
 	r.devices[botID] = device
+	if r.lab != nil {
+		r.labAccounts[botID] = labAccount{mobile: in.Mobile, key: accountKey}
+		r.labGenerations[botID] = generation
+	}
 	return bot, nil
+}
+
+// The caller holds the session and Lab login locks.
+func (r *MobileRun) forgetRevokedSession(mobile string) {
+	for id, account := range r.labAccounts {
+		if account.mobile != mobile {
+			continue
+		}
+		uid := r.identities[id].UID
+		if r.lab.LegacyLoginSessionCurrent(uid, r.labGenerations[id]) {
+			return
+		}
+		delete(r.uids, uid)
+		delete(r.identities, id)
+		delete(r.devices, id)
+		delete(r.labGenerations, id)
+		delete(r.labAccounts, id)
+		delete(r.mobiles, mobile)
+		return
+	}
 }
 func containsPreflightRange(ranges []PreflightRange, mobile string) bool {
 	for _, r := range ranges {
@@ -241,19 +391,32 @@ func (r RunReport) Markdown() string {
 // Run consumes only operator-provisioned fixtures. A failed or ambiguous
 // enrollment consumes its fixture too: a timeout does not prove no user exists.
 type Run struct {
-	mu         sync.Mutex
-	fixtures   []string
-	next       int
-	code       string
-	adapter    enrollmentAdapter
-	client     *http.Client
-	routeRoots []string
-	signer     *Service
-	devices    map[string]string
-	requests   int
-	identities map[string]Identity
-	uids       map[uint64]bool
-	report     RunReport
+	mu             sync.Mutex
+	fixtures       []string
+	next           int
+	code           string
+	adapter        enrollmentAdapter
+	client         *http.Client
+	routeRoots     []string
+	signer         *Service
+	devices        map[string]string
+	requests       int
+	identities     map[string]Identity
+	uids           map[uint64]bool
+	report         RunReport
+	lab            *testlab.Store
+	labRequired    bool
+	labGenerations map[string]uint64
+}
+
+func (r *Run) beginLegacyApp(ctx context.Context, uid, generation uint64) (func(), error) {
+	if !r.labRequired {
+		return func() {}, nil
+	}
+	if r.lab == nil {
+		return nil, testlab.ErrUnavailable
+	}
+	return r.lab.BeginLegacyApp(ctx, uid, generation)
 }
 
 func NewRun(fixtures []string, code string, adapter enrollmentAdapter) (*Run, error) {

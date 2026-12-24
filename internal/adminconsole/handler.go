@@ -39,6 +39,8 @@ type Store interface {
 }
 
 type Options struct {
+	Lab                  LabService
+	LabAudit             LabAudit
 	Operations           Operations
 	Monitor              MonitorReader
 	Events               *EventBuffer
@@ -102,6 +104,7 @@ func New(opts Options) (*Handler, error) {
 	files := http.FileServerFS(static)
 	h.routes.Handle("GET /{$}", files)
 	h.routes.Handle("GET /app.js", files)
+	h.routes.Handle("GET /lab.js", files)
 	h.routes.Handle("GET /style.css", files)
 	h.routes.HandleFunc("GET /api/overview", h.overview)
 	h.routes.HandleFunc("GET /api/config/current", h.current)
@@ -158,14 +161,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/session":
 		writeJSON(w, http.StatusOK, struct {
 			identity
-			CSRF string `json:"csrf_token,omitempty"`
-		}{identity: user, CSRF: h.sessionCSRF(user)})
+			CSRF      string `json:"csrf_token,omitempty"`
+			LogSearch bool   `json:"log_search,omitempty"`
+		}{identity: user, CSRF: h.sessionCSRF(user), LogSearch: user.Role == "admin" && h.labLogSearchAvailable()})
 	case r.Method == http.MethodPost:
 		if !h.validWrite(r, user) {
 			writeError(w, http.StatusForbidden, "write_forbidden")
 			return
 		}
 		switch r.URL.Path {
+		case "/api/lab/bots/edit", "/api/lab/runs/create", "/api/lab/runs/stop":
+			h.labWrite(w, r, user)
 		case "/api/ops/flow/start":
 			h.runOperation(w, r, user, true)
 		case "/api/ops/processes/restart":
@@ -177,6 +183,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		default:
 			h.write(w, r, user)
 		}
+	case r.Method == http.MethodGet && slices.Contains(labReads, r.URL.Path):
+		h.labRead(w, r, user)
 	default:
 		h.routes.ServeHTTP(w, r)
 	}

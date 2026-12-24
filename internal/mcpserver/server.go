@@ -17,6 +17,7 @@ import (
 	"github.com/olaola-chat/ps-devtools-mcp/internal/testbot"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/testdb"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/testdeploy"
+	"github.com/olaola-chat/ps-devtools-mcp/internal/testlab"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/testlogs"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/testredis"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/usersnapshot"
@@ -88,6 +89,8 @@ type Services struct {
 
 	TestBotRun       *testbot.Run
 	TestBotMobileRun *testbot.MobileRun
+	TestLab          *testlab.Store
+	TestLabEnabled   bool
 	TestBotPreflight *testbot.DevPreflight
 
 	TestBotPrincipal func(context.Context) string
@@ -143,7 +146,11 @@ func fillTools(server *toolRegistry, services Services) {
 		addRunTools(server, services.TestBotRun, services.TestBotPrincipal)
 	}
 	if services.TestBotMobileRun != nil && services.TestBotPrincipal != nil {
-		addMobileRunTools(server, services.TestBotMobileRun, services.TestBotPrincipal)
+		if services.TestLabEnabled || services.TestLab != nil {
+			addLabTools(server, services.TestBotMobileRun, services.TestLab, services.TestBotPrincipal)
+		} else {
+			addMobileRunTools(server, services.TestBotMobileRun, services.TestBotPrincipal)
+		}
 	}
 	if services.TestBotPreflight != nil && services.TestBotPrincipal != nil {
 		addCandidatePreflightTool(server, services.TestBotPreflight, services.TestBotPrincipal)

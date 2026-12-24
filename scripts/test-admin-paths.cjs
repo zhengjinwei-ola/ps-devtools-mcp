@@ -7,12 +7,12 @@ const {createContext, runInContext} = require('node:vm');
 
 const dir = join(__dirname, '../internal/adminconsole/static');
 const html = readFileSync(join(dir, 'index.html'), 'utf8');
-const script = readFileSync(join(dir, 'app.js'), 'utf8');
+const script = readFileSync(join(dir, 'lab.js'), 'utf8') + '\n' + readFileSync(join(dir, 'app.js'), 'utf8');
 
-test('sidebar keeps all five hash links with decorative icons', () => {
+test('sidebar keeps all six hash links with decorative icons', () => {
   const nav = html.match(/<nav\b[^>]*>([\s\S]*?)<\/nav>/)[1];
   const links = [...nav.matchAll(/<a href="#([^"]+)"[^>]*>([\s\S]*?)<\/a>/g)];
-  assert.deepEqual(links.map(([, hash]) => hash), ['overview', 'services', 'config', 'calls', 'health']);
+  assert.deepEqual(links.map(([, hash]) => hash), ['overview', 'services', 'config', 'calls', 'health', 'lab']);
   for (const [, , content] of links) assert.match(content, /<svg[^>]+aria-hidden="true"/);
 });
 
@@ -179,7 +179,7 @@ function buildSandbox(prefix, overrides = {}) {
   };
   const docEl = makeNode('html');
   const context = createContext({
-    URL, URLSearchParams, AbortController, FormData: class {
+    URL, URLSearchParams, AbortController, crypto: require('node:crypto').webcrypto, FormData: class {
       constructor(form) { this._entries = form?._entries ?? []; }
       *[Symbol.iterator]() { yield* this._entries; }
     },
@@ -285,8 +285,9 @@ function buildSandbox(prefix, overrides = {}) {
         'health/modules': {modules: [{module: 'mysql', enabled: true, ok: true, mode: 'direct', duration_ms: 2}]},
         ...overrides
       };
-      const ok = endpoint === 'calls/stats' ? statsOK : endpoint !== 'ops/processes/restart';
-      return {ok, status: ok ? 200 : 502, json: async () => data[endpoint] ?? {}};
+      const status = endpoint === 'lab/runs/create' && data[endpoint]?.error ? 409 :
+        (endpoint === 'calls/stats' ? statsOK : endpoint !== 'ops/processes/restart') ? 200 : 502;
+      return {ok: status === 200, status, json: async () => data[endpoint] ?? {}};
     }
   });
   return {
@@ -299,10 +300,44 @@ function buildSandbox(prefix, overrides = {}) {
 }
 
 for (const prefix of ['/ps-devtools/admin/', '/']) {
+  test(`Test Lab preserves selection on conflict and cancels reads on departure under ${prefix}`, async () => {
+    const env = buildSandbox(prefix, {
+      'lab/bots': {items: [{uid: '101', alias: '角色 A'}]},
+      'lab/runs/create': {error: 'bot_busy', conflict_uids: ['101']},
+      'lab/profiles': [{platform: 'ios', language: 'zh_cn'}]
+    });
+    await runInContext(script, env.context);
+    env.setConfirm(true);
+    await runInContext(`(async () => {
+      location.hash = "#lab";
+      await showView();
+      const checkbox = get('lab-bot-list').children[0].children[0].children[0];
+      checkbox.checked = true;
+      checkbox.onchange();
+      get('lab-title').value = '版本对照';
+      get('lab-budget').value = '16';
+      await get('lab-create').onsubmit({preventDefault() {}});
+    })()`, env.context);
+    assert.match(env.elements.get('lab-status').textContent, /占用.*101/);
+    assert.match(env.elements.get('lab-selection').textContent, /101/);
+    const write = env.requests.find(({options}) => options.method === 'POST');
+    assert.equal(write.url.pathname, prefix + 'api/lab/runs/create');
+    assert.equal(write.options.headers['X-Devtools-CSRF'], 'fixture-csrf');
+    assert.deepEqual(JSON.parse(write.options.body).uids, ['101']);
+    await runInContext(`(async () => {
+      await loadLab();
+      const checkbox = get('lab-bot-list').children[0].children[0].children[0];
+      if (!checkbox.checked) throw new Error('lost selection');
+      location.hash = "#overview";
+      await showView();
+    })()`, env.context);
+    assert.ok(env.requests.filter(({url}) => url.pathname.includes('/api/lab/bots')).at(-1).options.signal.aborted);
+  });
+
   const page = new URL(`${prefix}#overview`, 'https://dev.example.invalid');
   test(`console assets stay under ${prefix}`, () => {
     const paths = [...html.matchAll(/(?:href|src)="([^"]+)"/g)].map(([, path]) => new URL(path, page).pathname);
-    for (const asset of ['app.js', 'style.css']) {
+    for (const asset of ['app.js', 'lab.js', 'style.css']) {
       assert.ok(paths.includes(prefix + asset), `missing ${prefix + asset}`);
     }
   });
@@ -422,6 +457,62 @@ for (const prefix of ['/ps-devtools/admin/', '/']) {
     assert.match(elements.get('calls-stats-status').textContent, /加载失败/);
   });
 }
+
+test('Test Lab viewer summary and admin export require complete, consistent pages', async () => {
+  const env = buildSandbox('/', {
+    session: {actor: 'fixture-viewer', role: 'viewer'},
+    'lab/bots': {items: [{uid: '101', alias: '角色 A'}]},
+    'lab/profiles': []
+  });
+  await runInContext(script, env.context);
+  await runInContext(`location.hash = "#lab"; showView()`, env.context);
+  assert.equal(env.elements.get('lab-create').hidden, true);
+  assert.equal(env.elements.get('lab-bot-list').children[0].children[0].tagName, 'SPAN');
+  await runInContext(`get('lab-create').onsubmit({preventDefault() {}})`, env.context);
+  assert.ok(!env.requests.some(({options}) => options.method === 'POST'));
+  const result = await runInContext(`(async () => {
+    const run = {run_id: 'fixture', last_seq: 2, status: 'blocked', title: 'fixture-secret'};
+    const item = (seq) => ({seq, kind: 'app', outcome: 'unknown', evidence: {http_status: 200, trace_id: 'fixture-secret', raw: 'fixture-secret'}});
+    return collectLabExport('fixture', async (after) => after === 0 ?
+      {run, steps: [item(1)], next_seq: 1} : {run, steps: [item(2)]});
+  })()`, env.context);
+  assert.doesNotMatch(JSON.stringify(result), /fixture-secret/);
+  assert.equal(result.steps[1].evidence.http_status, 200);
+  await assert.rejects(runInContext(`collectLabExport('fixture', async () => ({
+    run: {run_id: 'fixture', last_seq: 2}, steps: [{seq: 1}]
+  }))`, env.context), /分页不完整/);
+  const css = readFileSync(join(dir, 'style.css'), 'utf8');
+  assert.match(css, /@media \(max-width: 760px\)\s*\{\s*\.lab-split\s*\{\s*grid-template-columns: minmax\(0, 1fr\)/);
+  assert.match(html, /id="lab-report-title" tabindex="-1"/);
+});
+
+test('Test Lab focuses task details and confirms stop with the current sequence and in-flight count', async () => {
+  const id = 'a12436ce-533c-4f5c-9fda-6b84f002b505';
+  const run = {run_id: id, title: '版本对照', status: 'running', last_seq: 1, in_flight: 1};
+  const env = buildSandbox('/', {
+    'lab/runs': {items: [run]},
+    'lab/report': {run, steps: [{seq: 1, kind: 'app', outcome: 'pending'}]},
+    'lab/runs/stop': {...run, status: 'stopping'}
+  });
+  await runInContext(script, env.context);
+  await runInContext(`(async () => {
+    location.hash = "#lab";
+    await get('lab-runs-tab').onclick();
+    await get('lab-run-list').children[0].onclick();
+    await get('lab-stop').onclick();
+  })()`, env.context);
+  assert.equal(env.getActive().id, 'lab-report-title');
+  assert.match(env.confirmations.at(-1), /在途请求 1 个.*不会回滚/);
+  assert.ok(!env.requests.some(({options}) => options.method === 'POST'));
+  env.setConfirm(true);
+  await runInContext(`get('lab-stop').onclick()`, env.context);
+  const request = env.requests.find(({url}) => url.pathname.endsWith('/lab/runs/stop'));
+  const body = JSON.parse(request.options.body);
+  assert.equal(body.run_id, id);
+  assert.equal(body.expected_seq, 1);
+  assert.equal(body.confirm_side_effect, true);
+  assert.match(body.op_id, /^[0-9a-f-]{36}$/);
+});
 
 test('T05 strict TestBot range JSON parser rejects duplicate keys, unknown fields, overlaps, and >100 numbers while preserving last valid visual state', async () => {
   const env = buildSandbox('/');

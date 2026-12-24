@@ -19,6 +19,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/olaola-chat/ps-devtools-mcp/internal/testlab"
+
 	"github.com/olaola-chat/ps-devtools-mcp/internal/redact"
 )
 
@@ -43,8 +45,12 @@ type Service struct {
 
 	loginMu           sync.Mutex
 	token             string
+	uid               uint64
 	signMu            sync.Mutex
 	lastSignTimestamp int64
+	lab               *testlab.Store
+	labRequired       bool
+	labAccount        [32]byte
 }
 
 type Unavailable struct{}
@@ -81,6 +87,15 @@ func (s *Service) List(context.Context, ListInput) (ListOutput, error) {
 	return output, nil
 }
 
+// ConfigureLab coordinates the fixed-account entry with the mobile account pool.
+func (s *Service) ConfigureLab(store *testlab.Store, key []byte) {
+	s.labRequired = true
+	if len(key) >= 32 {
+		s.lab = store
+		s.labAccount = labAccountIndex(key, s.creds.Area, s.creds.Mobile)
+	}
+}
+
 func (s *Service) Call(ctx context.Context, input CallInput) (CallOutput, error) {
 	endpoint, ok := s.endpoints[input.Endpoint]
 	if !ok {
@@ -95,8 +110,21 @@ func (s *Service) Call(ctx context.Context, input CallInput) (CallOutput, error)
 	if err := validateKeys(input.Body, endpoint.AllowedBodyFields, "body"); err != nil {
 		return CallOutput{}, err
 	}
+	if s.labRequired {
+		if s.lab == nil {
+			return CallOutput{}, testlab.ErrUnavailable
+		}
+		done, err := s.lab.BeginLegacyLogin(ctx, s.labAccount)
+		if err != nil {
+			return CallOutput{}, err
+		}
+		defer done()
+	}
 	token, err := s.login(ctx, false)
 	if err != nil {
+		return CallOutput{}, err
+	}
+	if err := s.checkLabUID(ctx); err != nil {
 		return CallOutput{}, err
 	}
 	output, err := s.callWithToken(ctx, endpoint, input, token)
@@ -110,7 +138,21 @@ func (s *Service) Call(ctx context.Context, input CallInput) (CallOutput, error)
 	if err != nil {
 		return CallOutput{}, err
 	}
+	if err := s.checkLabUID(ctx); err != nil {
+		return CallOutput{}, err
+	}
 	return s.callWithToken(ctx, endpoint, input, token)
+}
+
+func (s *Service) checkLabUID(ctx context.Context) error {
+	if s.lab == nil {
+		return nil
+	}
+	if s.uid == 0 {
+		return testlab.ErrUIDMismatch
+	}
+	_, err := s.lab.LegacyLoginGeneration(ctx, s.uid, s.labAccount)
+	return err
 }
 
 func (s *Service) login(ctx context.Context, force bool) (string, error) {
@@ -144,7 +186,7 @@ func (s *Service) login(ctx context.Context, force bool) (string, error) {
 		Success bool `json:"success"`
 		Data    struct {
 			Token string `json:"token"`
-			UID   uint32 `json:"uid"`
+			UID   uint64 `json:"uid"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(data, &payload); err != nil {
@@ -154,6 +196,7 @@ func (s *Service) login(ctx context.Context, force bool) (string, error) {
 		return "", fmt.Errorf("testbot login failed with status %d", resp.StatusCode)
 	}
 	s.token = payload.Data.Token
+	s.uid = payload.Data.UID
 	if s.logger != nil {
 		s.logger.Printf("tool=testbot action=login uid=%d token_fingerprint=%s duration_ms=%d", payload.Data.UID, tokenFingerprint(s.token), time.Since(started).Milliseconds())
 	}
@@ -185,6 +228,11 @@ func (s *Service) callWithToken(ctx context.Context, endpoint Endpoint, input Ca
 	req.Header.Set("Accept", "application/json")
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
+	}
+	if s.lab != nil {
+		if err := s.lab.ReserveLegacyApp(ctx); err != nil {
+			return CallOutput{}, err
+		}
 	}
 	started := time.Now()
 	resp, err := s.client.Do(req)

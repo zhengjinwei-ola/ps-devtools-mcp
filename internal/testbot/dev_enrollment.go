@@ -187,6 +187,9 @@ func (a *devEnrollment) postWithToken(ctx context.Context, path, device, token s
 		return nil, err
 	}
 	applyDevice(req, device, defaultNativeVersion)
+	if id, ok := ctx.Value(labLoginRequestKey{}).(string); ok {
+		req.Header.Set("X-TestBot-Request-ID", id)
+	}
 	if token != "" {
 		req.Header.Set("User-Token", token)
 	}

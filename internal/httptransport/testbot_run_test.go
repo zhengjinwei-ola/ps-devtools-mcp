@@ -47,3 +47,39 @@ func TestTestBotRunAcceptsAllAuthenticatedTokens(t *testing.T) {
 		}
 	}
 }
+
+func TestLabDiscoveryAndLegacyReportOverHTTP(t *testing.T) {
+	mobile, err := testbot.NewDevMobileRun(http.DefaultClient, "99",
+		[]testbot.PreflightRange{{Prefix: "55501000", From: 1, To: 1}}, "582901", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := mcpserver.New(mcpserver.Services{
+		TestBotMobileRun: mobile, TestBotPrincipal: Principal, TestLabEnabled: true,
+	})
+	handler := NewHandler(server, map[string]string{"alice": "alice-secret", "bob": "bob-secret"}, 1, nil)
+	call := func(token, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		return res
+	}
+	for _, token := range []string{"alice-secret", "bob-secret"} {
+		list := call(token, `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`)
+		if list.Code != http.StatusOK || !strings.Contains(list.Body.String(), `"name":"create_test_run"`) {
+			t.Fatalf("Lab discovery: %d %s", list.Code, list.Body.String())
+		}
+		report := call(token, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_testbot_run_report"}}`)
+		if report.Code != http.StatusOK || !strings.Contains(report.Body.String(), `"structuredContent":{"report":`) {
+			t.Fatalf("legacy report: %d %s", report.Code, report.Body.String())
+		}
+	}
+	revoked := call("revoked-token", `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_testbots"}}`)
+	if revoked.Code != http.StatusUnauthorized {
+		t.Fatalf("revoked identity response: %d %s", revoked.Code, revoked.Body.String())
+	}
+}

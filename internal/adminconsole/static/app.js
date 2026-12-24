@@ -6,7 +6,7 @@ const LAYOUT_STORAGE_KEY = "psdt.layout.v1";
 const DEFAULT_CARD_ORDER = ["calls-trend", "resource-telemetry", "service-matrix", "live-events", "system-meta"];
 
 const get = (id) => document.getElementById(id);
-const viewNames = ["overview", "services", "config", "calls", "health"];
+const viewNames = ["overview", "services", "config", "calls", "health", "lab"];
 
 const labels = {
   success: "成功", tool_error: "工具错误", protocol_error: "协议或参数错误",
@@ -2435,6 +2435,7 @@ function activePage() {
 
 function showView() {
   const page = activePage();
+  if (page !== "lab") leaveLab();
   for (const name of viewNames) {
     get(name).hidden = name !== page;
     const link = document.querySelector(`nav a[href="#${name}"]`);
@@ -2446,7 +2447,7 @@ function showView() {
     get("logs-status").textContent = "已停止跟随。";
   }
   return viewAction({overview: loadOverview, services: loadServices, config: loadConfig,
-    calls: loadObservability, health: loadHealth}[page]);
+    calls: loadObservability, health: loadHealth, lab: enterLab}[page]);
 }
 
 async function backgroundTick() {
@@ -2482,6 +2483,7 @@ async function backgroundTick() {
   }
 }
 
+wireLab();
 get("overview-refresh").onclick = () => viewAction(loadOverview);
 get("overview-window").onchange = () => viewAction(loadOverview);
 get("monitor-metric-select").onchange = () => viewAction(loadMonitorTelemetry);

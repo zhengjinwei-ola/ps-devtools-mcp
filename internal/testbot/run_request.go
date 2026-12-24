@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/olaola-chat/ps-devtools-mcp/internal/redact"
+	"github.com/olaola-chat/ps-devtools-mcp/internal/testlab"
 )
 
 var clientRoute = regexp.MustCompile(`^/[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$`)
@@ -63,9 +64,20 @@ type RunRequest struct {
 	Form          map[string]string `json:"form,omitempty"`
 	Confirm       bool              `json:"confirm_side_effect"`
 	ClientVersion string            `json:"client_version,omitempty" jsonschema:"App version for this request only, e.g. 3.14.0.0; defaults to 3.8.0.0"`
+	RunID         string            `json:"-"`
+	OpID          string            `json:"-"`
+	Language      string            `json:"-"`
+	Platform      string            `json:"-"`
 }
 
 func (r *Run) Call(ctx context.Context, in RunRequest) (CallOutput, error) {
+	if in.RunID != "" || in.OpID != "" || in.Language != "" || in.Platform != "" {
+		return CallOutput{}, errors.New("invalid_run")
+	}
+	return r.call(ctx, in, nil, nil)
+}
+
+func (r *Run) call(ctx context.Context, in RunRequest, mobile *MobileRun, ledger labAppLedger) (output CallOutput, callErr error) {
 	if r.client == nil || !r.allowsAppPath(in.Path) {
 		return CallOutput{}, errors.New("expected a path under a configured test App route prefix")
 	}
@@ -100,15 +112,6 @@ func (r *Run) Call(ctx context.Context, in RunRequest) (CallOutput, error) {
 	if len(body) > maxRequestBodyBytes {
 		return CallOutput{}, errors.New("request body too large")
 	}
-	r.mu.Lock()
-	identity, ok := r.identities[in.BotID]
-	device := r.devices[in.BotID]
-	if !ok || r.requests >= 64 {
-		r.mu.Unlock()
-		return CallOutput{}, errors.New("unknown Bot or run request limit reached")
-	}
-	r.requests++
-	r.mu.Unlock()
 	target, err := r.signer.buildURL(in.Path, r.signer.legacySignedQuery(in.Query))
 	if err != nil || len(target) > 8192 {
 		return CallOutput{}, errors.New("invalid query or query too large")
@@ -117,29 +120,83 @@ func (r *Run) Call(ctx context.Context, in RunRequest) (CallOutput, error) {
 	if err != nil {
 		return CallOutput{}, errors.New("invalid App request")
 	}
+	id := newRequestID()
+	start := time.Now().UTC()
+	var identity Identity
+	var device string
+	var evidence testlab.Evidence
+	outcome := "unknown"
+	if mobile != nil {
+		evidence = testlab.Evidence{Stage: "app", RequestID: id, ClientVersion: version, Language: in.Language, Platform: in.Platform, ReasonCode: "response_unknown"}
+		session, step, err := mobile.beginLabApp(ctx, ledger, in, version, evidence)
+		if err != nil {
+			return CallOutput{}, err
+		}
+		identity, device = session.identity, session.device
+		defer func() {
+			if err := finishLabStep(ctx, ledger, in.RunID, step.Seq, outcome, evidence, start); err != nil {
+				output, callErr = CallOutput{}, err
+			}
+		}()
+	} else {
+		r.mu.Lock()
+		var ok bool
+		identity, ok = r.identities[in.BotID]
+		device = r.devices[in.BotID]
+		generation := r.labGenerations[in.BotID]
+		r.mu.Unlock()
+		if !ok {
+			return CallOutput{}, errors.New("unknown Bot or run request limit reached")
+		}
+		release, err := r.beginLegacyApp(ctx, identity.UID, generation)
+		if err != nil {
+			return CallOutput{}, err
+		}
+		defer release()
+		r.mu.Lock()
+		if r.requests >= 64 {
+			r.mu.Unlock()
+			return CallOutput{}, errors.New("unknown Bot or run request limit reached")
+		}
+		if r.lab != nil {
+			if err := r.lab.ReserveLegacyApp(ctx); err != nil {
+				r.mu.Unlock()
+				return CallOutput{}, err
+			}
+		}
+		r.requests++
+		r.mu.Unlock()
+	}
 	applyDevice(req, device, version)
 	req.Header.Set("User-Token", identity.Token)
 	if body != "" {
 		req.Header.Set("Content-Type", media)
 	}
-	id := newRequestID()
 	req.Header.Set("X-TestBot-Request-ID", id)
-	start := time.Now().UTC()
 	step := RunStep{BotID: in.BotID, Stage: in.Method + " " + in.Path, StartedAt: start, Outcome: "transport_failed", RequestID: id}
-	defer func() {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		step.ElapsedMS = time.Since(start).Milliseconds()
-		r.report.Steps = append(r.report.Steps, step)
-	}()
+	if mobile == nil {
+		defer func() {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			step.ElapsedMS = time.Since(start).Milliseconds()
+			r.report.Steps = append(r.report.Steps, step)
+		}()
+	}
 	resp, err := r.client.Do(req)
 	if err != nil {
+		if mobile != nil {
+			return CallOutput{}, testlab.ErrBlocked
+		}
 		return CallOutput{}, errors.New("App request did not return a response; state may have changed")
 	}
 	defer resp.Body.Close()
 	step.HTTPStatus = resp.StatusCode
+	evidence.HTTPStatus = resp.StatusCode
 	raw, truncated, err := readLimitedWithTruncation(resp.Body, defaultMaxResponseBytes)
 	if err != nil {
+		if mobile != nil {
+			return CallOutput{}, testlab.ErrBlocked
+		}
 		return CallOutput{}, errors.New("could not read App response")
 	}
 	step.Outcome = "http_received"
@@ -147,6 +204,12 @@ func (r *Run) Call(ctx context.Context, in RunRequest) (CallOutput, error) {
 		step.Outcome = "http_error"
 	}
 	media = resp.Header.Get("Content-Type")
+	if mobile != nil {
+		outcome = classifyLabResponse(raw, truncated, identity.Token, &evidence)
+		if outcome == "unknown" {
+			return CallOutput{}, testlab.ErrBlocked
+		}
+	}
 	// Suppress a response that echoes the current credential by value as well as key.
 	var result any = "[REDACTED]"
 	if !strings.Contains(string(raw), identity.Token) {

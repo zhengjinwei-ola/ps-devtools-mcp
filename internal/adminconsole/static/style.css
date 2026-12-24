@@ -883,3 +883,31 @@ html[data-wallboard="true"] #workbench-operations { display: none !important; }
   .workbench-directory select { width: 100%; }
   .workbench-service-list { display: none; }
 }
+.lab-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: 1rem;
+}
+
+.lab-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: .75rem;
+  margin-block: .75rem;
+}
+
+.lab-toolbar[hidden] { display: none; }
+.lab-toolbar label { display: grid; gap: .25rem; min-width: 0; }
+.lab-toolbar label:has(input[type="checkbox"]) { display: flex; align-items: center; }
+.lab-toolbar input { max-width: 100%; }
+.lab-list { display: grid; gap: .5rem; margin-block: .75rem; }
+.lab-row { padding: .65rem 0; border-bottom: 1px solid var(--line, currentColor); }
+.lab-row button { margin-inline-end: .5rem; }
+#lab { overflow-wrap: anywhere; }
+#lab summary { cursor: pointer; }
+#lab :focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+
+@media (max-width: 760px) {
+  .lab-split { grid-template-columns: minmax(0, 1fr); }
+}

@@ -75,7 +75,13 @@ func monitorDeviceAllowlist() monitor.DeviceAllowlist {
 	}
 }
 
-func serveHTTP(config appconfig.Config, services mcpserver.Services, history *testdeploy.Manager, logger *log.Logger) error {
+func withConsoleLab(opts adminconsole.Options, lab adminconsole.LabService, audit *adminstore.Store) adminconsole.Options {
+	opts.Lab = lab
+	opts.LabAudit = audit
+	return opts
+}
+
+func serveHTTP(config appconfig.Config, services mcpserver.Services, history *testdeploy.Manager, logger *log.Logger, lab adminconsole.LabService) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	settings, err := loadAdminSettings()
@@ -133,7 +139,7 @@ func serveHTTP(config appconfig.Config, services mcpserver.Services, history *te
 		toolNames = mcpserver.RegisterProjection(registry, *backends)
 	}
 	store = adminstore.New(db, toolNames...)
-	handler, err := adminconsole.New(adminconsole.Options{
+	handler, err := adminconsole.New(withConsoleLab(adminconsole.Options{
 		Operations: operations,
 		Monitor:    monitorReader,
 		Events:     events,
@@ -148,7 +154,7 @@ func serveHTTP(config appconfig.Config, services mcpserver.Services, history *te
 		ConfigStatus: func() any { return state.Status() },
 		FlowHistory:  func(ctx context.Context) (any, error) { return recentFlow(ctx, history) },
 		AuditStats:   func() any { return audit.Stats() },
-	})
+	}, lab, store))
 	if err != nil {
 		return err
 	}

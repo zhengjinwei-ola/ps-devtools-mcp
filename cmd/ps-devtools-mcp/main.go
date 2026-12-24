@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/olaola-chat/ps-devtools-mcp/internal/adminconsole"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/appconfig"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/httptransport"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/mcpinfo"
@@ -21,6 +22,7 @@ import (
 	"github.com/olaola-chat/ps-devtools-mcp/internal/testbot"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/testdb"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/testdeploy"
+	"github.com/olaola-chat/ps-devtools-mcp/internal/testlab"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/testlogs"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/testredis"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/usersnapshot"
@@ -183,7 +185,49 @@ func main() {
 	}
 
 	if config.Transport == appconfig.TransportHTTP {
-		if err := serveHTTP(config, services, deployManager, logger); err != nil {
+		if os.Getenv("PS_MCP_TEST_LAB_ENABLED") == "1" && services.TestBotMobileRun != nil {
+			services.TestLabEnabled = true
+			key := []byte(os.Getenv("PS_MCP_TEST_LAB_ACCOUNT_KEY"))
+			var fixedArea, fixedMobile string
+			fixed, hasFixed := services.TestBot.(*testbot.Service)
+			if hasFixed {
+				fixedArea, fixedMobile = config.TestBotArea, config.TestBotMobile
+				fixed.ConfigureLab(nil, key)
+			}
+			services.TestBotMobileRun.ConfigureLabUnavailable()
+			lab, err := testlab.Open(os.Getenv("PS_MCP_TEST_LAB_MYSQL_DSN"))
+			if err == nil && len(key) < 32 {
+				_ = lab.Close()
+				err = testlab.ErrUnavailable
+			} else if err == nil {
+				defer lab.Close()
+				ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+				err = lab.Recover(ctx)
+				cancel()
+			}
+			if err == nil {
+				err = services.TestBotMobileRun.ConfigureLab(lab, key, fixedArea, fixedMobile)
+			}
+			if err != nil {
+				logger.Print("operation=test_lab stage=startup reason=store_unavailable")
+			} else {
+				if hasFixed {
+					fixed.ConfigureLab(lab, key)
+				}
+				lab.ConfigureBotSampler(usersnapshot.NewService(dbClient, logger))
+				services.TestLab = lab
+				janitorCtx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				go lab.RunJanitor(janitorCtx, func(error) {
+					logger.Print("operation=test_lab stage=janitor reason=store_unavailable")
+				})
+			}
+		}
+		var consoleLab adminconsole.LabService
+		if services.TestLab != nil {
+			consoleLab = labConsoleAdapter{store: services.TestLab, mobile: services.TestBotMobileRun}
+		}
+		if err := serveHTTP(config, services, deployManager, logger, consoleLab); err != nil {
 			logger.Fatal(err)
 		}
 		return
