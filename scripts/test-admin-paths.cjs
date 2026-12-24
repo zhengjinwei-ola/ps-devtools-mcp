@@ -272,6 +272,7 @@ function buildSandbox(prefix, overrides = {}) {
           points: [{at: '2026-12-22T11:55:00Z', value: 28.5, min: 25, max: 31, samples: 1}, {at: '2026-12-22T12:00:00Z', value: 36.4, min: 34, max: 39, samples: 1}]
         },
         'logs/sources': {sources: ['partystar_http'], files: [{name: 'example.log'}]},
+        'logs/search': {items: [], level_counts: {}, scanned_bytes: 20},
         'logs/tail': {files: [{file: 'partystar_http.log', lines: ['line 1']}]},
         'logs/follow': {lines: [{at: '2026-12-22T12:00:00Z', level: 'INFO', text: 'followed line'}], next: 'AAAA:1', rotated: false, truncated: false, gap: false, dropped_long_lines: 0},
         alerts: {alerts: [{key: 'probe:mysql', target: 'mysql', severity: 'warn', state: 'firing', first_seen_at: '2026-12-22T11:00:00Z', last_seen_at: '2026-12-22T12:00:00Z', detail: 'probe unhealthy: probe_error', acked_by: '', silenced_to: null}]},
@@ -329,7 +330,7 @@ for (const prefix of ['/ps-devtools/admin/', '/']) {
       await loadHealth();
       await get('ops-audit-next').onclick();
       for (const target of ['source:frontend', 'file:example.log']) {
-        await loadLogTail({elements: {target: {value: target}, lines: {value: '10'}}});
+        await loadLogTail({elements: {lines: {value: '10'}}}, target);
       }
       await previewFlow({elements: {service: {value: 'psl-be-room'}, processes: {value: 'frontend, worker'}}});
       await get('flow-start').onclick({currentTarget: get('flow-start')});
@@ -509,8 +510,61 @@ test('multi-service filter dropdown and process-specific log jump work for auto-
 
   // Open drawer on xs.admin:xs.admin_00 and verify log jump targets source:xs.admin (not xs.aaa_first!)
   await runInContext(`openServiceDrawer('oversea-server', 'xs.admin:xs.admin_00', get('services-refresh'))`, env.context);
-  env.elements.get('drawer-jump-logs').onclick();
+  await env.elements.get('drawer-jump-logs').onclick();
   assert.equal(env.elements.get('log-target').value, 'source:xs.admin');
+});
+
+test('workbench opens a change in the authorized log source and UTC range', async () => {
+  const env = buildSandbox('/ps-devtools/admin/');
+  await runInContext(script, env.context);
+  await runInContext(`openWorkbenchLogs('psl-be-partystar', 'go.ps_http', '2026-12-22T12:00:00Z')`, env.context);
+  assert.equal(env.context.location.hash, '#services');
+  assert.equal(env.elements.get('workbench-logs').hidden, false);
+  assert.equal(env.elements.get('workbench-processes').hidden, true);
+  const form = env.elements.get('log-search-form');
+  assert.equal(form.elements.sources.value, 'partystar_http');
+  assert.equal(form.elements.from.value, '2026-12-22T11:45');
+  assert.equal(form.elements.to.value, '2026-12-22T12:15');
+  await runInContext(`submitLogSearch({preventDefault() {}, currentTarget: get('log-search-form')})`, env.context);
+  const search = env.requests.find((r) => r.url.pathname.endsWith('/api/logs/search'));
+  assert.deepEqual(JSON.parse(search.options.body), {sources: ['partystar_http'], from: '2026-12-22T11:45:00.000Z', to: '2026-12-22T12:15:00.000Z', level: 'ERROR', kind: '', value: ''});
+  await runInContext(`openWorkbenchLogs('unmapped-service', 'unlisted-process')`, env.context);
+  assert.match(env.elements.get('workbench-log-context').textContent, /未配置/);
+  assert.equal(env.elements.get('log-target').value, '');
+  assert.ok(!env.requests.some((r) => r.url.pathname.endsWith('/api/logs/tail')));
+});
+
+test('recent change is inside the submitted exclusive UTC window', async () => {
+  const env = buildSandbox('/');
+  await runInContext(script, env.context);
+  await runInContext(`Date.now = () => Date.parse('2026-12-22T12:00:42.123Z');
+    openWorkbenchLogs('psl-be-partystar', 'go.ps_http', '2026-12-22T12:00:42.120Z')`, env.context);
+  await runInContext(`submitLogSearch({preventDefault() {}, currentTarget: get('log-search-form')})`, env.context);
+  const search = env.requests.find((r) => r.url.pathname.endsWith('/api/logs/search'));
+  assert.equal(JSON.parse(search.options.body).to, '2026-12-22T12:00:43.000Z');
+});
+
+test('overview abnormal shortcut clears the scope and shows processes', async () => {
+  const env = buildSandbox('/');
+  await runInContext(script, env.context);
+  await runInContext(`openWorkbenchLogs('psl-be-partystar', 'go.ps_http')`, env.context);
+  await runInContext(`get('kpi-jump-abnormal').onclick()`, env.context);
+  assert.equal(env.elements.get('workbench-processes').hidden, false);
+  assert.equal(env.elements.get('service-filter-service').value, 'all');
+  assert.equal(env.elements.get('service-filter-state').value, 'abnormal');
+});
+
+test('overview samples probes before reading alerts and refreshes at a bounded cadence', async () => {
+  const env = buildSandbox('/', {alerts: {alerts: []}, 'health/modules': {modules: [{enabled: true}]}});
+  await runInContext(script, env.context);
+  await runInContext(`loadOverview()`, env.context);
+  const reads = () => env.requests.map((r) => r.url.pathname).filter((p) => ['/api/health/modules', '/api/alerts'].includes(p));
+  assert.deepEqual(reads(), ['/api/health/modules', '/api/alerts']);
+  assert.match(env.elements.get('overview-alerts').textContent, /未完成/);
+  await runInContext(`nextPollAt = 0; backgroundTick()`, env.context);
+  assert.equal(reads().length, 2);
+  await runInContext(`const realNow = Date.now; Date.now = () => realNow() + 31000; backgroundTick()`, env.context);
+  assert.deepEqual(reads(), ['/api/health/modules', '/api/alerts', '/api/health/modules', '/api/alerts']);
 });
 
 test('log follow polling, search submission, and alert acknowledge hit the new endpoints', async () => {
@@ -556,8 +610,10 @@ test('log follow polling, search submission, and alert acknowledge hit the new e
   // Alert panel renders firing state and acknowledge posts admin body.
   await runInContext(`loadAlerts()`, env.context);
   assert.ok(JSON.stringify(elements.get('alerts-table').children).includes('触发中'));
-  elements.get('alert-ack-form').elements.key.value = 'probe:mysql';
-  elements.get('alert-ack-form').elements.target.value = 'mysql';
+  await elements.get('overview-alerts').children[0].onclick();
+  assert.equal(elements.get('workbench-alerts').hidden, false);
+  assert.match(elements.get('workbench-alert-detail').textContent, /mysql/);
+  assert.equal(elements.get('alert-ack-form').elements.target.value, 'mysql');
   elements.get('alert-ack-form').elements.silence_for_sec.value = '600';
   await runInContext(`submitAlertAck({preventDefault() {}, currentTarget: get('alert-ack-form')})`, env.context);
   const ackCall = requests.filter((r) => r.url.pathname.endsWith('/api/alerts/acknowledge')).at(-1);

@@ -1005,11 +1005,13 @@ function renderMonitorOverview(snapshot, history, monitorErr) {
 function renderServiceMatrix(containerId) {
   const container = get(containerId);
   if (!container) return;
-  if (!serviceStatuses.length) {
+  const selected = containerId === "services-cards" ? get("service-filter-service").value : "all";
+  const entries = serviceStatuses.filter((entry) => !selected || selected === "all" || entry.service === selected);
+  if (!entries.length) {
     container.replaceChildren(text("p", "暂无已配置服务目录", "notice"));
     return;
   }
-  container.replaceChildren(...serviceStatuses.map((entry) => {
+  container.replaceChildren(...entries.map((entry) => {
     const card = text("div", "", "service-card");
     const rows = entry.processes ?? [];
     const badCount = rows.filter(isProcessAbnormal).length;
@@ -1130,7 +1132,8 @@ async function loadOverview() {
     api("api/services/status"),
     api("api/calls/series?window=" + encodeURIComponent(win)),
     pollEvents(),
-    loadMonitorTelemetry()
+    loadMonitorTelemetry(),
+    refreshOverviewAlerts()
   ]);
 
   if (ovRes.status === "fulfilled") {
@@ -1242,19 +1245,22 @@ async function loadServiceStatus() {
   if (snapRes.status === "fulfilled") latestSnapshot = snapRes.value;
 
   syncServiceFilterOptions();
-  renderServiceMatrix("services-cards");
-  renderFilteredServiceTable();
+  renderWorkbenchService();
+  renderWorkbenchChanges();
 
-  table("service-runtime", ["服务", "二进制", "Go 版本", "构建版本", "VCS 修订", "VCS 时间"], serviceStatuses.flatMap((entry) => {
+  setChoices("restart-service", [choice("", "请选择可重启服务"), ...serviceStatuses.filter((row) =>
+    ["psl-be-partystar", "psl-be-room"].includes(row.service) && row.processes?.length)
+    .map((row) => choice(row.service))]);
+  renderRestartTargets();
+}
+
+function renderWorkbenchRuntime(service) {
+  table("service-runtime", ["服务", "二进制", "Go 版本", "构建版本", "VCS 修订", "VCS 时间"], serviceStatuses.filter((entry) => service === "all" || entry.service === service).flatMap((entry) => {
     const binaries = entry.runtime?.binaries ?? [];
     return binaries.length ? binaries.map((item) => [entry.service, item.name, item.go_version,
       item.version, item.vcs_revision, formatDate(item.vcs_time)])
       : [[entry.service, "版本未核验", "—", "—", "—", "—"]];
   }));
-  setChoices("restart-service", serviceStatuses.filter((row) =>
-    ["psl-be-partystar", "psl-be-room"].includes(row.service) && row.processes?.length)
-    .map((row) => choice(row.service)), "暂无可重启服务");
-  renderRestartTargets();
 }
 
 async function openServiceDrawer(serviceName, processName, triggerEl) {
@@ -1607,12 +1613,13 @@ async function loadLogSources() {
   const data = await api("api/logs/sources");
   const sources = (data.sources ?? []).map((name) => choice("source:" + name, "进程 · " + name));
   const files = (data.files ?? []).map((file) => choice("file:" + file.name, "文件 · " + file.name));
-  setChoices("log-target", [...sources, ...files], "暂无日志目标");
+  setChoices("log-target", [choice("", sources.length || files.length ? "请选择日志目标" : "暂无日志目标"), ...sources, ...files]);
   get("logs-status").textContent = data.files_error ? "日志目录读取失败。" : "";
 }
 
-async function loadLogTail(form) {
-  const target = form.elements.target.value;
+async function loadLogTail(form, target = get("log-target").value) {
+  const request = ++logTailRequest;
+  stopLogFollow();
   if (!target) return;
   const separator = target.indexOf(":");
   const query = new URLSearchParams({
@@ -1624,13 +1631,180 @@ async function loadLogTail(form) {
   status.textContent = "正在读取…";
   try {
     const data = await api("api/logs/tail?" + query);
+    if (request !== logTailRequest) return;
     const files = data.files ?? [];
     get("logs-output").replaceChildren(...files.flatMap((file) => [
       text("h3", file.file), text("pre", file.error ? "日志读取失败。" : (file.lines ?? []).join("\n"))
     ]));
     status.textContent = files.length ? "" : "暂无日志。";
   } catch (error) {
-    status.textContent = error.message;
+    if (request === logTailRequest) status.textContent = error.message;
+  }
+}
+
+const workbenchPanes = ["processes", "logs", "changes", "alerts", "operations"];
+let workbenchPane = "processes";
+let logContextRequest = 0;
+let logTailRequest = 0;
+let logSearchRequest = 0;
+let workbenchDirectorySignature = "";
+
+function workbenchButton(label, action, className = "ghost-btn") {
+  const button = text("button", label, className);
+  button.type = "button";
+  button.onclick = action;
+  return button;
+}
+
+function setWorkbenchPane(pane) {
+  if (pane === "operations" && !session?.csrf_token) pane = "processes";
+  if (workbenchPane === "logs" && pane !== "logs" && followState.timer) {
+    stopLogFollow();
+    get("logs-status").textContent = "已停止跟随。";
+  }
+  workbenchPane = pane;
+  if (pane === "operations") syncWorkbenchOpsTargets();
+  for (const name of workbenchPanes) {
+    get(`workbench-${name}`).hidden = name !== pane;
+    get(`workbench-tab-${name}`).setAttribute("aria-pressed", String(name === pane));
+  }
+}
+
+function syncWorkbenchOpsTargets() {
+  const service = get("service-filter-service").value;
+  if (!service || service === "all") return;
+  const flow = get("flow-service");
+  if (flow.value !== service) {
+    resetFlowPreview();
+    get("flow-form").elements.processes.value = "";
+    flow.value = Array.from(flow.children).some((option) => option.value === service) ? service : "";
+  }
+  const restart = get("restart-service");
+  const next = Array.from(restart.children).some((option) => option.value === service) ? service : "";
+  if (restart.value !== next) {
+    restart.value = next;
+    renderRestartTargets();
+  }
+}
+
+function renderWorkbenchChanges() {
+  const service = get("service-filter-service").value || "all";
+  renderChangeTimeline(workbenchChanges.filter((entry) => service === "all" || entry.service === service),
+    workbenchChangeMessage);
+}
+
+function renderWorkbenchService() {
+  const service = get("service-filter-service").value || "all";
+  get("workbench-title").textContent = service === "all" ? "全部服务" : service;
+  const entries = serviceStatuses.map((entry) => ({name: entry.service, total: entry.processes?.length ?? 0,
+    abnormal: (entry.processes ?? []).filter(isProcessAbnormal).length, incomplete: Boolean(entry.status_error)}));
+  const signature = JSON.stringify([service, entries]);
+  if (signature !== workbenchDirectorySignature) {
+    workbenchDirectorySignature = signature;
+    const directory = get("workbench-service-list");
+    const focusedService = document.activeElement?.dataset.workbenchService;
+    const buttons = [{name: "all", total: entries.length}, ...entries].map((entry) => {
+      const all = entry.name === "all";
+      const name = all ? "全部服务" : entry.name;
+      const button = workbenchButton(name, () => selectWorkbenchService(entry.name), "workbench-service");
+      button.dataset.workbenchService = entry.name;
+      button.setAttribute("aria-pressed", String(service === entry.name));
+      button.append(text("small", all ? `${entry.total} 个服务` : entry.abnormal ? `${entry.abnormal} 项异常 · ${entry.total} 进程` :
+        entry.incomplete ? `状态不完整 · ${entry.total} 进程` : `${entry.total} 进程`, entry.abnormal || entry.incomplete ? "workbench-attention" : ""));
+      return button;
+    });
+    directory.replaceChildren(...buttons);
+    if (focusedService) buttons.find((button) => button.dataset.workbenchService === focusedService)?.focus();
+  }
+  if (get("workbench-process-matrix").open) renderServiceMatrix("services-cards");
+  renderFilteredServiceTable();
+  renderWorkbenchRuntime(service);
+}
+
+function selectWorkbenchService(service) {
+  const select = get("service-filter-service");
+  const next = serviceStatuses.some((entry) => entry.service === service) ? service : "all";
+  if (get("workbench-title").textContent !== (next === "all" ? "全部服务" : next)) {
+    resetWorkbenchLogContext(true);
+    resetFlowPreview();
+  }
+  select.value = next;
+  renderWorkbenchService();
+  renderWorkbenchChanges();
+  if (workbenchPane === "operations") syncWorkbenchOpsTargets();
+}
+
+function resetWorkbenchLogContext(clearTarget = false) {
+  logContextRequest++;
+  logTailRequest++;
+  logSearchRequest++;
+  stopLogFollow();
+  if (clearTarget) get("log-target").value = "";
+  get("workbench-log-context").hidden = true;
+  get("logs-status").textContent = "";
+  get("logs-output").replaceChildren();
+  get("log-search-status").textContent = "";
+  get("log-search-output").replaceChildren();
+  const form = get("log-search-form");
+  for (const name of ["sources", "from", "to", "level", "kind", "value"]) {
+    if (form.elements[name]) form.elements[name].value = "";
+  }
+  get("workbench-log-search").open = false;
+}
+
+async function openWorkbenchLogs(service, process, at, readTail = false) {
+  const entering = activePage() !== "services";
+  if (entering) location.hash = "services";
+  selectWorkbenchService(service);
+  resetWorkbenchLogContext(true);
+  setWorkbenchPane("logs");
+  const request = logContextRequest;
+  const context = get("workbench-log-context");
+  context.hidden = false;
+  context.textContent = `正在匹配 ${service || "当前服务"} 的日志源…`;
+  if (entering) {
+    // Activate synchronously so keyboard focus reaches the destination, without relying on hashchange timing.
+    get("overview").hidden = true;
+    get("services").hidden = false;
+  }
+  get("workbench-tab-logs").focus({preventScroll: true});
+  get("workbench-logs").scrollIntoView?.({block: "nearest"});
+  try {
+    await loadLogSources();
+    if (request !== logContextRequest || workbenchPane !== "logs" || activePage() !== "services") return;
+    const options = Array.from(get("log-target").children);
+    const mapped = serviceStatuses.find((entry) => entry.service === service)?.log_sources ?? [];
+    const pick = (names) => [...new Set(names.filter(Boolean))].filter((name) => options.some((option) => option.value === `source:${name}`));
+    // If an event names multiple processes, use at most the permitted mapped sources; don't guess a single process.
+    const entry = serviceStatuses.find((item) => item.service === service);
+    const exact = entry?.processes?.some((item) => item.process === process)
+      ? pick([process, process.split(":")[0]]) : [];
+    const names = exact.length ? exact.slice(0, 1) : pick(mapped).slice(0, 3);
+    if (!names.length) {
+      context.textContent = `${service || "此记录"} 未配置可关联的日志源。可手动选择已授权的其他目标。`;
+      return;
+    }
+    const form = get("log-search-form");
+    get("log-target").value = `source:${names[0]}`;
+    const eventTime = Date.parse(at);
+    if (Number.isFinite(eventTime) && eventTime <= Date.now() && session?.csrf_token) {
+      const minute = 60000;
+      form.elements.sources.value = names.join(", ");
+      form.elements.level.value = "ERROR";
+      form.elements.from.value = new Date(eventTime - 15 * minute).toISOString().slice(0, 19).replace(/:00$/, "");
+      form.elements.to.value = new Date(Math.max(Math.floor(eventTime / 1000) * 1000 + 1000,
+        Math.ceil(Math.min(Date.now(), eventTime + 15 * minute) / 1000) * 1000)).toISOString().slice(0, 19).replace(/:00$/, "");
+      get("workbench-log-search").hidden = false;
+      get("workbench-log-search").open = true;
+      context.textContent = `${service} · 已带入事件前后最多约 15 分钟（UTC），默认查 ERROR。点击检索查看历史日志。`;
+      form.elements.from.focus?.();
+    } else {
+      context.textContent = at ? `${service} · 已选日志源。${session?.csrf_token ? "事件时间不可用" : "历史时间检索需要管理员权限"}；尾读仅显示当前日志。` :
+        `${service} · 已选日志源：${names[0]}。`;
+      if (readTail) await loadLogTail(get("logs-filter"), get("log-target").value);
+    }
+  } catch (error) {
+    if (request === logContextRequest) context.textContent = `无法读取日志源：${error.message}`;
   }
 }
 
@@ -1655,23 +1829,33 @@ function renderFollowOutput(out) {
   for (const banner of banners) fragment.append(text("p", banner, "notice"));
   if (out.lines?.length) {
     fragment.append(text("pre", out.lines.map((line) => line.text).join("\n")));
-  } else if (!banners.length) {
-    fragment.append(text("p", "暂无新日志。", "notice"));
+  }
+  if (!out.lines?.length && !banners.length) {
+    status.textContent = `跟随中 · ${followState.source} · 暂无新日志`;
+    return;
   }
   output.prepend(fragment);
+  while (output.children.length > 60 && output.lastElementChild) output.lastElementChild.remove();
   status.textContent = `跟随中 · ${followState.source}`;
 }
 
 async function pollLogFollow() {
-  const query = new URLSearchParams({source: followState.source});
-  if (followState.cursor) query.set("cursor", followState.cursor);
+  const state = followState;
+  if (!state.source || state.busy) return;
+  state.busy = true;
+  const query = new URLSearchParams({source: state.source});
+  if (state.cursor) query.set("cursor", state.cursor);
   try {
     const out = await api("api/logs/follow?" + query);
-    followState.cursor = out.next;
+    if (state !== followState) return;
+    state.cursor = out.next;
     renderFollowOutput(out);
   } catch (error) {
+    if (state !== followState) return;
     get("logs-status").textContent = `跟随中断：${error.message}`;
     stopLogFollow();
+  } finally {
+    state.busy = false;
   }
 }
 
@@ -1686,6 +1870,8 @@ function toggleLogFollow() {
     get("logs-status").textContent = "跟随仅支持进程日志源（不支持裸文件）。";
     return;
   }
+  logTailRequest++;
+  get("logs-output").replaceChildren();
   followState = {timer: 0, cursor: "", source: target.slice(7)};
   get("logs-follow-toggle").textContent = "停止";
   pollLogFollow();
@@ -1694,8 +1880,13 @@ function toggleLogFollow() {
 
 async function submitLogSearch(event) {
   event.preventDefault();
+  if (!session?.csrf_token) return;
+  const request = ++logSearchRequest;
   const form = event.currentTarget;
-  const toLocal = (value) => value ? new Date(value + "Z").toISOString() : "";
+  const toLocal = (value) => {
+    const time = Date.parse(value + "Z");
+    return Number.isFinite(time) ? new Date(time).toISOString() : "";
+  };
   const body = {
     sources: form.elements.sources.value.split(",").map((value) => value.trim()).filter(Boolean),
     from: toLocal(form.elements.from.value),
@@ -1705,9 +1896,15 @@ async function submitLogSearch(event) {
     value: form.elements.value.value.trim()
   };
   const status = get("log-search-status");
+  if (!body.sources.length || body.sources.length > 3 || !body.from || !body.to ||
+      body.from >= body.to || Date.parse(body.to) - Date.parse(body.from) > 3600000 || (!body.level && !body.value)) {
+    status.textContent = "请选择 1–3 个日志源、有效的 UTC 时间窗（最长 1 小时），并指定级别或匹配值。";
+    return;
+  }
   status.textContent = "正在检索…";
   try {
     const out = await api("api/logs/search", body);
+    if (request !== logSearchRequest) return;
     const rows = (out.items ?? []).map((item) => [
       item.source, item.at ? formatShortTime(item.at) : "—", item.level || "—", item.text]);
     table("log-search-output", ["源", "时间", "级别", "内容"], rows, "无匹配结果。");
@@ -1716,13 +1913,33 @@ async function submitLogSearch(event) {
     status.textContent = `扫描 ${(out.scanned_bytes / 1024).toFixed(0)} KiB · ${levelSummary}` +
       (out.truncated ? " · 结果已截断" : "") + (errorSummary ? ` · 高频错误：${errorSummary}` : "");
   } catch (error) {
-    status.textContent = error.message;
+    if (request === logSearchRequest) status.textContent = error.message;
   }
 }
 
 /* ---------------- T09 alerts panel ---------------- */
 
 let alertsCache = [];
+let alertProbesChecked = false;
+let lastAlertProbeAt = -Infinity;
+let overviewAlertRefresh = null;
+
+function refreshOverviewAlerts() {
+  if (overviewAlertRefresh) return overviewAlertRefresh;
+  if (Date.now() - lastAlertProbeAt < 30000) return;
+  lastAlertProbeAt = Date.now();
+  overviewAlertRefresh = (async () => {
+    try {
+      const data = await api("api/health/modules");
+      alertProbesChecked = Array.isArray(data.modules) && data.modules.every((item) =>
+        item.enabled === false || (item.enabled === true && typeof item.ok === "boolean"));
+    } catch {
+      alertProbesChecked = false;
+    }
+    await loadAlerts();
+  })().finally(() => { overviewAlertRefresh = null; });
+  return overviewAlertRefresh;
+}
 
 async function loadAlerts() {
   const status = get("alerts-status");
@@ -1730,14 +1947,26 @@ async function loadAlerts() {
     const data = await api("api/alerts");
     alertsCache = data.alerts ?? [];
   } catch (error) {
-    status.textContent = error.message;
+    status.textContent = `告警读取失败：${error.message}`;
+    get("overview-alerts").textContent = status.textContent;
     return;
   }
   const active = alertsCache.filter((alert) => alert.state !== "resolved");
+  const emptyStatus = alertProbesChecked ? "当前无活跃告警。" : "探针检查未完成，暂无法确认告警状态。";
   status.textContent = active.length
     ? `${active.filter((a) => a.state === "firing").length} 条触发中 / ${active.filter((a) => a.state === "pending").length} 条待确认观察`
-    : "当前无活跃告警。";
-  table("alerts-table", ["规则", "目标", "状态", "首次触发", "最近观测", "详情", "确认", "静默至"],
+    : emptyStatus;
+  const ordered = active.slice().sort((a, b) => Number(b.state === "firing") - Number(a.state === "firing"));
+  const radar = get("overview-alerts");
+  radar.replaceChildren(...ordered.slice(0, 3).map((alert) => {
+    const button = workbenchButton(`${alert.state === "firing" ? "触发中" : "观察中"} · ${alert.target}`, () => openWorkbenchAlert(alert), "workbench-signal");
+    button.dataset.tone = alert.state === "firing" ? "bad" : "warn";
+    return button;
+  }));
+  if (!ordered.length) radar.textContent = emptyStatus;
+  const form = get("alert-ack-form");
+  if (!session?.csrf_token || !active.some((alert) => alert.key === form.elements.key.value && alert.target === form.elements.target.value)) form.hidden = true;
+  table("alerts-table", ["规则", "目标", "状态", "首次触发", "最近观测", "详情", "确认", "静默至", "操作"],
     alertsCache.map((alert) => [
       alert.key, alert.target,
       alert.state === "firing" ? badge("触发中", "bad") :
@@ -1747,12 +1976,43 @@ async function loadAlerts() {
       alert.last_seen_at ? formatShortTime(alert.last_seen_at) : "—",
       alert.detail || "—",
       alert.acked_by ? `${alert.acked_by} · ${formatShortTime(alert.acked_at)}` : "—",
-      alert.silenced_to ? formatShortTime(alert.silenced_to) : "—"
+      alert.silenced_to ? formatShortTime(alert.silenced_to) : "—",
+      session?.csrf_token && alert.state !== "resolved" ? workbenchButton("确认 / 静默", () => selectAlertAck(alert)) : "—"
     ]), "暂无告警记录。");
+}
+
+function selectAlertAck(alert) {
+  if (!session?.csrf_token) return;
+  const form = get("alert-ack-form");
+  form.elements.key.value = alert.key;
+  form.elements.target.value = alert.target;
+  form.elements.silence_for_sec.value = "0";
+  get("alert-ack-selection").textContent = `${alert.target} · ${alert.key}`;
+  get("alert-ack-status").textContent = "";
+  form.hidden = false;
+  form.elements.silence_for_sec.focus?.();
+}
+
+function openWorkbenchAlert(alert) {
+  if (alert && serviceStatuses.some((entry) => entry.service === alert.target && entry.log_sources?.length)) {
+    return openWorkbenchLogs(alert.target, "", undefined, true);
+  }
+  location.hash = "services";
+  setWorkbenchPane("alerts");
+  get("services").hidden = false;
+  get("overview").hidden = true;
+  get("workbench-tab-alerts").focus();
+  const detail = get("workbench-alert-detail");
+  detail.hidden = !alert;
+  if (alert) {
+    detail.textContent = `${alert.target} · ${alert.detail || "这是模块告警，未关联服务日志。"}`;
+    selectAlertAck(alert);
+  }
 }
 
 async function submitAlertAck(event) {
   event.preventDefault();
+  if (!session?.csrf_token) return;
   const form = event.currentTarget;
   const status = get("alert-ack-status");
   try {
@@ -1764,6 +2024,7 @@ async function submitAlertAck(event) {
     status.textContent = result.acknowledged
       ? (result.silenced ? "已确认并静默。" : "已确认。")
       : "未找到匹配的活跃告警（规则键 + 目标需完全一致）。";
+    if (result.acknowledged) form.hidden = true;
     await loadAlerts();
   } catch (error) {
     status.textContent = error.message;
@@ -1780,13 +2041,17 @@ function resetFlowPreview() {
 async function loadFlowServices() {
   resetFlowPreview();
   const data = await api("api/ops/flow/services");
-  setChoices("flow-service", (data.services ?? []).map((service) => choice(service)), "暂无已配置服务");
+  setChoices("flow-service", [choice("", "请选择可发布服务"), ...(data.services ?? []).map((service) => choice(service))]);
 }
 
 async function previewFlow(form) {
   resetFlowPreview();
   const generation = flowGeneration;
   const service = form.elements.service.value;
+  if (!service) {
+    get("flow-status").textContent = "请选择已配置发布权限的服务。";
+    return;
+  }
   const processes = form.elements.processes.value.split(",").map((value) => value.trim()).filter(Boolean);
   const status = get("flow-status");
   const query = new URLSearchParams({service});
@@ -1805,12 +2070,17 @@ async function previewFlow(form) {
   }
 }
 
+let workbenchChanges = [];
+let workbenchChangeMessage = "暂无重启或发布记录。";
+
 function loadOpsAudit() {
   return loadPage("ops-audit-next", "api/ops/audit", "", (items, empty) => {
     table("ops-audit", ["时间", "操作人", "操作", "服务", "目标", "结果", "详情"], items.map((item) =>
       [formatDate(item.created_at), item.actor, labels[item.action] || item.action, item.service,
         item.targets?.join("、"), labels[item.outcome] || item.outcome, item.detail]), empty);
-    renderChangeTimeline(items);
+    workbenchChanges = items;
+    workbenchChangeMessage = empty === "暂无记录" ? "暂无重启或发布记录。" : empty;
+    renderWorkbenchChanges();
   });
 }
 
@@ -1819,13 +2089,13 @@ function loadOpsAudit() {
 // Merges ops-audit rows into a per-service chronological timeline: restart /
 // flow actions are grouped by target so operators see "what changed on this
 // service, when, by whom, and with what result" in one view.
-function renderChangeTimeline(items) {
+function renderChangeTimeline(items, empty = "暂无重启或发布记录。") {
   const container = get("change-timeline");
   if (!container) return;
   const relevant = items.filter((item) =>
     item.action === "process_restart" || item.action === "flow_start");
   if (!relevant.length) {
-    container.replaceChildren(text("p", "暂无重启或发布记录（仅统计本实例审计到的操作）。", "notice"));
+    container.replaceChildren(text("p", empty, "notice"));
     return;
   }
   const byService = new Map();
@@ -1834,17 +2104,20 @@ function renderChangeTimeline(items) {
     if (!byService.has(key)) byService.set(key, []);
     byService.get(key).push(item);
   }
-  const outcomeTone = {success: "ok", triggered: "ok", failed: "bad", unknown: "warn", canceled: "warn"};
+  const outcomeTone = {success: "ok", triggered: "warn", failed: "bad", unknown: "warn", canceled: "warn"};
   container.replaceChildren(...[...byService.entries()].map(([service, entries]) => {
     const card = text("div", "", "service-card");
-    const okCount = entries.filter((e) => outcomeTone[e.outcome] === "ok").length;
+    const accepted = entries.filter((e) => e.outcome === "triggered").length;
     const badCount = entries.filter((e) => outcomeTone[e.outcome] === "bad").length;
     const head = text("div", "", "service-card-head");
-    head.append(text("span", service, "service-card-title"),
-      badge(badCount ? `${badCount} 项失败` : `${okCount} 次成功`, badCount ? "bad" : "ok"));
+    head.append(text("span", service, "service-card-title"), badge(`${entries.length} 条变更`));
+    if (badCount) head.append(badge(`${badCount} 项失败`, "bad"));
+    if (accepted) head.append(badge(`${accepted} 项 Flow 已受理`, "warn"));
     const list = text("div", "", "change-timeline-list");
     for (const entry of entries) {
       const row = text("div", "", "change-timeline-row");
+      const logButton = workbenchButton("关联日志 →", () => openWorkbenchLogs(entry.service,
+        entry.targets?.length === 1 ? entry.targets[0] : "", entry.created_at));
       const tone = outcomeTone[entry.outcome] === "ok" ? "dot-ok" :
         outcomeTone[entry.outcome] === "bad" ? "dot-bad" : "dot-warn";
       row.append(
@@ -1853,7 +2126,8 @@ function renderChangeTimeline(items) {
         text("span", labels[entry.action] || entry.action),
         text("span", (entry.targets ?? []).join("、") || "—"),
         text("span", labels[entry.outcome] || entry.outcome),
-        text("span", entry.actor, "event-time"));
+        text("span", entry.actor, "event-time"), logButton);
+      if (entry.detail) row.append(text("p", entry.detail, "workbench-change-detail"));
       list.append(row);
     }
     card.append(head, list);
@@ -1864,7 +2138,11 @@ function renderChangeTimeline(items) {
 async function loadServices() {
   get("flow-start").hidden = !session?.csrf_token;
   get("restart-panel").hidden = !session?.csrf_token;
-  const results = await Promise.allSettled([loadServiceStatus(), loadLogSources(), loadFlowServices(), loadOpsAudit()]);
+  get("workbench-tab-operations").hidden = !session?.csrf_token;
+  if (!session?.csrf_token && workbenchPane === "operations") setWorkbenchPane("processes");
+  get("workbench-log-search").hidden = !session?.csrf_token;
+  const results = await Promise.allSettled([loadServiceStatus(), loadLogSources(), loadFlowServices(), loadOpsAudit(), loadAlerts()]);
+  if (workbenchPane === "operations") syncWorkbenchOpsTargets();
   const names = ["服务状态", "日志源", "Flow 服务", "运维审计"];
   const failed = results.flatMap((result, index) => result.status === "rejected" ? [names[index] + "加载失败"] : []);
   if (failed.length) throw new Error(failed.join("，"));
@@ -2163,11 +2441,12 @@ function showView() {
     if (name === page) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
+  if (page !== "services" && followState.timer) {
+    stopLogFollow();
+    get("logs-status").textContent = "已停止跟随。";
+  }
   return viewAction({overview: loadOverview, services: loadServices, config: loadConfig,
-    calls: loadObservability, health: loadHealth}[page]).finally(() => {
-    // Services page carries the ops panels (log workbench + alert center).
-    if (page === "services" && !get("alerts-table")?.children.length) loadAlerts();
-  });
+    calls: loadObservability, health: loadHealth}[page]);
 }
 
 async function backgroundTick() {
@@ -2175,7 +2454,7 @@ async function backgroundTick() {
   const page = activePage();
   try {
     if (page === "overview") {
-      await Promise.allSettled([pollEvents(), loadMonitorTelemetry()]);
+      await Promise.allSettled([pollEvents(), loadMonitorTelemetry(), refreshOverviewAlerts()]);
       if (Date.now() - lastSeriesPollAt >= 30000) {
         lastSeriesPollAt = Date.now();
         const win = get("overview-window")?.value || "24h";
@@ -2207,9 +2486,13 @@ get("overview-refresh").onclick = () => viewAction(loadOverview);
 get("overview-window").onchange = () => viewAction(loadOverview);
 get("monitor-metric-select").onchange = () => viewAction(loadMonitorTelemetry);
 get("kpi-jump-abnormal").onclick = () => {
-  if (get("service-filter-state")) get("service-filter-state").value = "abnormal";
+  get("service-filter-state").value = "abnormal";
+  get("service-filter-group").value = "all";
+  get("service-filter-query").value = "";
+  selectWorkbenchService("all");
+  setWorkbenchPane("processes");
   location.hash = "services";
-  showView();
+  return showView();
 };
 
 get("theme-toggle").onclick = () => {
@@ -2230,7 +2513,7 @@ get("cmdk-trigger").onclick = openCmdk;
 get("cmdk-close").onclick = closeCmdk;
 get("cmdk-input").oninput = (event) => renderCmdkList(event.currentTarget.value);
 
-if (get("service-filter-service")) get("service-filter-service").onchange = renderFilteredServiceTable;
+if (get("service-filter-service")) get("service-filter-service").onchange = () => selectWorkbenchService(get("service-filter-service").value);
 get("service-filter-state").onchange = renderFilteredServiceTable;
 get("service-filter-group").onchange = renderFilteredServiceTable;
 get("service-filter-query").oninput = renderFilteredServiceTable;
@@ -2238,27 +2521,9 @@ get("drawer-close").onclick = closeServiceDrawer;
 if (get("drawer-backdrop")) get("drawer-backdrop").onclick = closeServiceDrawer;
 get("drawer-window").onchange = () => refreshDrawerHistory();
 get("drawer-jump-logs").onclick = () => {
-  const svcEntry = serviceStatuses.find((s) => s.service === drawerState.service);
-  const mappedSource = svcEntry?.log_sources?.[0];
-  const baseProcess = drawerState.process ? String(drawerState.process).split(":")[0] : "";
-  const logSelect = get("log-target");
-  if (logSelect?.children?.length) {
-    const candidates = [
-      drawerState.process ? `source:${drawerState.process}` : "",
-      baseProcess ? `source:${baseProcess}` : "",
-      mappedSource ? `source:${mappedSource}` : ""
-    ].filter(Boolean);
-    for (const c of candidates) {
-      if (Array.from(logSelect.children).some((o) => o.value === c)) {
-        logSelect.value = c;
-        break;
-      }
-    }
-  }
+  const {service, process} = drawerState;
   closeServiceDrawer();
-  location.hash = "services";
-  get("logs-heading")?.scrollIntoView?.({behavior: "smooth"});
-  if (get("logs-filter")) loadLogTail(get("logs-filter"));
+  return openWorkbenchLogs(service, process, undefined, true);
 };
 
 get("config-refresh").onclick = () => viewAction(loadConfig);
@@ -2321,6 +2586,14 @@ get("validate").onclick = async () => {
   }
 };
 
+for (const pane of workbenchPanes) {
+  get(`workbench-tab-${pane}`).onclick = () => setWorkbenchPane(pane);
+}
+get("overview-open-alerts").onclick = () => openWorkbenchAlert();
+get("log-target").onchange = () => resetWorkbenchLogContext();
+get("workbench-process-matrix").ontoggle = () => {
+  if (get("workbench-process-matrix").open) renderServiceMatrix("services-cards");
+};
 get("services-refresh").onclick = () => viewAction(loadServices);
 get("health-refresh").onclick = () => viewAction(loadHealth);
 get("logs-follow-toggle").onclick = toggleLogFollow;
