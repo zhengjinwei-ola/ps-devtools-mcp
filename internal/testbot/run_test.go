@@ -45,29 +45,7 @@ func TestRunEnrollmentByMobileSupportsRegisterAndLoginModes(t *testing.T) {
 	}
 }
 
-func TestRunEnrollmentOutsideRangeUsesPasswordOnly(t *testing.T) {
-	for _, mode := range []string{"login", "auto", ""} {
-		t.Run(mode, func(t *testing.T) {
-			stub := &mobileEnrollmentStub{}
-			run, err := NewMobileRun(stub, "99", []PreflightRange{{Prefix: "55501000", From: 1, To: 2}}, "582901")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := run.ConfigureLoginMobiles(`["5550100099"]`); err != nil {
-				t.Fatal(err)
-			}
-			bot, err := run.EnrollMobile(context.Background(), MobileEnrollmentInput{Mobile: "5550100099", Password: "synthetic-password", Mode: mode})
-			if err != nil || bot.UID != 2 {
-				t.Fatalf("password login failed: bot=%+v err=%v", bot, err)
-			}
-			if len(stub.lookups) != 0 || len(stub.codes) != 0 || len(stub.passwords) != 1 {
-				t.Fatal("outside-range login must use only password authentication")
-			}
-		})
-	}
-}
-
-func TestRunEnrollmentOutsideRangeRejectsRegistrationWithoutUpstream(t *testing.T) {
+func TestRunEnrollmentOutsideRangeRejectsAllModesWithoutUpstream(t *testing.T) {
 	stub := &mobileEnrollmentStub{}
 	run, err := NewMobileRun(stub, "99", []PreflightRange{{Prefix: "55501000", From: 1, To: 2}}, "582901")
 	if err != nil {
@@ -87,49 +65,87 @@ func TestRunEnrollmentOutsideRangeRejectsRegistrationWithoutUpstream(t *testing.
 	if len(stub.codes) != 0 || len(stub.passwords) != 0 || len(stub.lookups) != 0 {
 		t.Fatal("unauthorized mobile reached upstream")
 	}
-	if err := run.ConfigureLoginMobiles(`["5550100099"]`); err != nil {
-		t.Fatal(err)
-	}
-	for _, in := range []MobileEnrollmentInput{
-		{Mobile: "5550100099", Password: "pw", Mode: "register"},
-		{Mobile: "5550100099", Mode: "auto"},
-		{Mobile: "5550100098", Password: "pw", Mode: "login"},
-	} {
-		if _, err := run.EnrollMobile(context.Background(), in); err == nil {
-			t.Fatal("expected rejection with a login-only allowlist")
-		}
-	}
-	if len(stub.codes)+len(stub.passwords)+len(stub.lookups) != 0 {
-		t.Fatal("rejected request reached upstream")
-	}
 }
 
-func TestRunEnrollmentUsesRuntimeRangeAndRetainsLoginAllowlist(t *testing.T) {
+func TestRunEnrollmentUsesPublishedScopeForRegistrationAndLogin(t *testing.T) {
 	stub := &mobileEnrollmentStub{}
 	run, err := NewMobileRun(stub, "99", []PreflightRange{{Prefix: "55501000", From: 1, To: 2}}, "123456")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := run.ConfigureLoginMobiles(`["5550100099"]`); err != nil {
-		t.Fatal(err)
-	}
 	ctx := context.Background()
 	empty := runtimeconfig.Bind(ctx, runtimeconfig.Snapshot{Settings: runtimeconfig.Settings{TestBotRanges: []PreflightRange{}}})
-	if _, err := run.EnrollMobile(empty, MobileEnrollmentInput{Mobile: "5550100001", Mode: "register"}); err == nil || len(stub.lookups) != 0 {
-		t.Fatal("empty runtime scope allowed a startup registration")
-	}
-	if _, err := run.EnrollMobile(empty, MobileEnrollmentInput{Mobile: "5550100099", Password: "fixture", Mode: "login"}); err != nil {
-		t.Fatal("empty runtime scope blocked an explicit login account")
+	for _, mode := range []string{"login", "register", "auto"} {
+		if _, err := run.EnrollMobile(empty, MobileEnrollmentInput{Mobile: "5550100001", Mode: mode, Password: "fixture"}); err == nil {
+			t.Fatalf("empty scope allowed %s", mode)
+		}
 	}
 	replacement := runtimeconfig.Bind(ctx, runtimeconfig.Snapshot{Settings: runtimeconfig.Settings{
-		TestBotRanges: []PreflightRange{{Prefix: "55501000", From: 3, To: 3}},
+		TestBotRanges: []PreflightRange{{Prefix: "55501000", From: 3, To: 3}, {Prefix: "55501000", From: 5, To: 5}},
 	}})
+	for _, mobile := range []string{"5550100001", "5550100004"} {
+		if _, err := run.EnrollMobile(replacement, MobileEnrollmentInput{Mobile: mobile, Mode: "login", Password: "fixture"}); err == nil {
+			t.Fatal("single-number ranges did not replace startup scope exactly")
+		}
+	}
+	if len(stub.lookups)+len(stub.codes)+len(stub.passwords) != 0 {
+		t.Fatal("rejected requests reached upstream")
+	}
+	if _, err := run.EnrollMobile(replacement, MobileEnrollmentInput{Mobile: "5550100005", Mode: "login", Password: "fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(stub.lookups) != 0 || len(stub.codes) != 0 || len(stub.passwords) != 1 {
+		t.Fatal("explicit login must use password authentication only")
+	}
 	if _, err := run.EnrollMobile(replacement, MobileEnrollmentInput{Mobile: "5550100003", Mode: "register"}); err != nil {
-		t.Fatal("replacement range did not authorize registration")
+		t.Fatal(err)
+	}
+	if len(stub.lookups) != 1 || len(stub.codes) != 1 {
+		t.Fatal("registration did not use the existing verification flow")
 	}
 }
 
-type mobileEnrollmentStub struct{ codes, passwords, lookups []string }
+type mobileEnrollmentStub struct {
+	codes, passwords, lookups []string
+	loginErr                  error
+}
+
+func TestMobilePasswordFailureDoesNotRegister(t *testing.T) {
+	stub := &mobileEnrollmentStub{loginErr: errors.New("rejected password")}
+	run, err := NewMobileRun(stub, "99", []PreflightRange{{Prefix: "55501000", From: 1, To: 1}}, "1234")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run.EnrollMobile(context.Background(), MobileEnrollmentInput{Mobile: "5550100001", Mode: "login", Password: "fixture"}); err == nil {
+		t.Fatal("expected login rejection")
+	}
+	if len(stub.lookups) != 0 || len(stub.codes) != 0 || len(stub.passwords) != 1 || len(run.Report().Bots) != 0 {
+		t.Fatal("failed password login fell back to registration or established a session")
+	}
+}
+
+func TestMobileSessionFollowsPublishedScopeWithLabDisabled(t *testing.T) {
+	stub := &mobileEnrollmentStub{}
+	run, err := NewMobileRun(stub, "99", []PreflightRange{{Prefix: "55501000", From: 1, To: 1}}, "1234")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	bot, err := run.EnrollMobile(ctx, MobileEnrollmentInput{Mobile: "5550100001", Mode: "login", Password: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !run.legacySessionAuthorized(ctx, bot.ID) {
+		t.Fatal("startup scope did not authorize the session")
+	}
+	disabled := runtimeconfig.Bind(ctx, runtimeconfig.Snapshot{Settings: runtimeconfig.Settings{TestBotRanges: []PreflightRange{}}})
+	if run.legacySessionAuthorized(disabled, bot.ID) {
+		t.Fatal("published empty scope did not revoke the mobile session")
+	}
+	if !run.legacySessionAuthorized(ctx, bot.ID) || len(run.Report().Bots) != 1 {
+		t.Fatal("scope change discarded the session or its report")
+	}
+}
 
 func (s *mobileEnrollmentStub) registrationReady() bool { return true }
 func (s *mobileEnrollmentStub) setInitialPassword(context.Context, string, Identity) error {
@@ -148,6 +164,9 @@ func (s *mobileEnrollmentStub) RegisterAndLogin(context.Context, string, string,
 }
 func (s *mobileEnrollmentStub) LoginWithPassword(context.Context, string, string, string) (Identity, error) {
 	s.passwords = append(s.passwords, "password")
+	if s.loginErr != nil {
+		return Identity{}, s.loginErr
+	}
 	return Identity{UID: 2, Token: "token2"}, nil
 }
 func (s *mobileEnrollmentStub) Lookup(context.Context, string) (string, error) {

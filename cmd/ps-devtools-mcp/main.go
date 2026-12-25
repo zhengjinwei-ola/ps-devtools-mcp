@@ -149,9 +149,6 @@ func main() {
 			if err != nil {
 				logger.Fatal(err)
 			}
-			if err := services.TestBotMobileRun.ConfigureLoginMobiles(os.Getenv("PS_MCP_TESTBOT_LOGIN_MOBILES_JSON")); err != nil {
-				logger.Fatalf("PS_MCP_TESTBOT_LOGIN_MOBILES_JSON: %v", err)
-			}
 		}
 
 		logsConfig, err := processlogs.LoadConfig(config.ProcessLogsConfig)

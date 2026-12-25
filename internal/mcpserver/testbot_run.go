@@ -66,7 +66,7 @@ func addCandidatePreflightTool(server *toolRegistry, preflight *testbot.DevPrefl
 }
 
 func addMobileRunTools(server *toolRegistry, run *testbot.MobileRun, principal func(context.Context) string) {
-	addTool(server, &mcp.Tool{Name: "create_testbot", Description: "Start a 004 App session. Only reserved numbers can register. Outside the range, only explicitly configured accounts can use password login, including in auto mode."}, func(ctx context.Context, _ *mcp.CallToolRequest, in mobileEnrollInput) (*mcp.CallToolResult, testbot.RunBot, error) {
+	addTool(server, &mcp.Tool{Name: "create_testbot", Description: "Start a ps-dev App session. Registration and password login both require a number in the effective TestBot ranges."}, func(ctx context.Context, _ *mcp.CallToolRequest, in mobileEnrollInput) (*mcp.CallToolResult, testbot.RunBot, error) {
 		if principal(ctx) == "" {
 			return nil, testbot.RunBot{}, errors.New("TestBot run is not available to this caller")
 		}

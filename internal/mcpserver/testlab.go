@@ -203,7 +203,7 @@ func addLabTools(server *toolRegistry, mobile *testbot.MobileRun, lab *testlab.S
 	available := func() bool { return lab != nil && (ready == nil || ready()) }
 	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true}
 	addLabTool(server, &mcp.Tool{
-		Name: "create_testbot", Description: "Start a 004 App session. Only reserved numbers can register. An explicit Lab Run accepts authorized password login for its expected UID only.",
+		Name: "create_testbot", Description: "Start a ps-dev App session. Registration and password login both require a number in the effective TestBot ranges. An explicit Lab Run accepts password login for its expected UID only.",
 		OutputSchema: objectAlternatives(objectSchema[testbot.RunBot](), objectSchema[recordedOutput]()),
 	}, principal, func(ctx context.Context, _ string, in labEnrollInput, args labArguments) (any, error) {
 		if lab == nil {

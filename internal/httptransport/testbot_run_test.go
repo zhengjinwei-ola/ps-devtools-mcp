@@ -2,6 +2,7 @@ package httptransport
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,7 +13,13 @@ import (
 )
 
 func TestTestBotRunAcceptsAllAuthenticatedTokens(t *testing.T) {
-	run, err := testbot.NewDevMobileRun(http.DefaultClient, "99", []testbot.PreflightRange{{Prefix: "55501000", From: 1, To: 1}}, "582901", "")
+	client := &http.Client{Transport: preflightRoundTrip(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/account/passwordLogin" {
+			t.Fatalf("unexpected upstream path: %s", req.URL.Path)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"success":true,"data":{"uid":42,"token":"fixture-token"}}`))}, nil
+	})}
+	run, err := testbot.NewDevMobileRun(client, "99", []testbot.PreflightRange{{Prefix: "55501000", From: 1, To: 1}}, "582901", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,6 +37,9 @@ func TestTestBotRunAcceptsAllAuthenticatedTokens(t *testing.T) {
 		handler.ServeHTTP(res, req)
 		return res.Code, res.Body.String()
 	}
+	if _, body := call("alice-secret", "create_testbot", `{"mobile":"5550100001","mode":"login","password":"fixture-password","confirm_side_effect":true}`); !strings.Contains(body, `"bot-001"`) {
+		t.Fatalf("authorized enrollment failed: %s", body)
+	}
 	for _, token := range []string{"alice-secret", "bob-secret"} {
 		if status, body := call(token, "get_testbot_run_report", "{}"); status != http.StatusOK || !strings.Contains(body, `"run_id"`) {
 			t.Fatalf("report unavailable to valid token: %d %s", status, body)
@@ -37,7 +47,7 @@ func TestTestBotRunAcceptsAllAuthenticatedTokens(t *testing.T) {
 		if _, body := call(token, "create_testbot", `{"confirm_side_effect":false}`); !strings.Contains(body, "required to enroll") {
 			t.Fatalf("unexpected enrollment result: %s", body)
 		}
-		if _, body := call(token, "call_testbot_request", `{"bot_id":"unused","method":"GET","path":"/go/ps/example","confirm_side_effect":false}`); !strings.Contains(body, "confirm_side_effect is required") {
+		if _, body := call(token, "call_testbot_request", `{"bot_id":"bot-001","method":"GET","path":"/go/ps/example","confirm_side_effect":false}`); !strings.Contains(body, "confirm_side_effect is required") {
 			t.Fatalf("unexpected business request result: %s", body)
 		}
 	}

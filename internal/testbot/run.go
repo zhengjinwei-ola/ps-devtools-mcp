@@ -4,7 +4,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
-	"encoding/json"
+
 	"errors"
 	"fmt"
 	"net/http"
@@ -37,14 +37,14 @@ type mobileEnrollmentAdapter interface {
 type MobileEnrollmentInput struct{ Mobile, Password, Mode string }
 type MobileRun struct {
 	*Run
-	area         string
-	reserved     []PreflightRange
-	loginMobiles map[string]struct{}
-	mobiles      map[string]bool
-	labKey       []byte
-	fixedKey     [32]byte
-	labAccounts  map[string]labAccount
-	labSessions  map[string]labSession
+	area     string
+	reserved []PreflightRange
+
+	mobiles     map[string]bool
+	labKey      []byte
+	fixedKey    [32]byte
+	labAccounts map[string]labAccount
+	labSessions map[string]labSession
 }
 
 type labAccount struct {
@@ -131,8 +131,7 @@ func (r *MobileRun) LabSessionAuthorized(ctx context.Context, mobile string) boo
 	if !digits(mobile, 6, 15) || mobile[0] == '0' {
 		return false
 	}
-	_, exact := r.loginMobiles[mobile]
-	return exact || containsPreflightRange(activePreflightRanges(ctx, r.reserved), mobile)
+	return containsPreflightRange(activePreflightRanges(ctx, r.reserved), mobile)
 }
 
 func (r *MobileRun) AuthorizeLabLogin(ctx context.Context, mobile string) ([32]byte, error) {
@@ -177,33 +176,10 @@ func (r *MobileRun) RegisterLabBot(ctx context.Context, botID string, in testlab
 }
 
 func (r *MobileRun) legacySessionAuthorized(ctx context.Context, botID string) bool {
-	if r.lab == nil {
-		return true
-	}
 	r.mu.Lock()
 	account, ok := r.labAccounts[botID]
 	r.mu.Unlock()
 	return ok && r.LabSessionAuthorized(ctx, account.mobile)
-}
-
-// ConfigureLoginMobiles loads exact additional login accounts at startup, before serving requests.
-func (r *MobileRun) ConfigureLoginMobiles(raw string) error {
-	if raw == "" {
-		return nil
-	}
-	var mobiles []string
-	if json.Unmarshal([]byte(raw), &mobiles) != nil || mobiles == nil {
-		return errors.New("TestBot login mobiles must be a JSON array of phone number strings")
-	}
-	allowed := make(map[string]struct{}, len(mobiles))
-	for _, mobile := range mobiles {
-		if !digits(mobile, 6, 15) || mobile[0] == '0' {
-			return errors.New("invalid number in TestBot login mobiles")
-		}
-		allowed[mobile] = struct{}{}
-	}
-	r.loginMobiles = allowed
-	return nil
 }
 
 func (r *MobileRun) EnrollMobile(ctx context.Context, in MobileEnrollmentInput) (RunBot, error) {
@@ -219,14 +195,11 @@ func (r *MobileRun) EnrollMobile(ctx context.Context, in MobileEnrollmentInput) 
 	if mode != "auto" && mode != "register" && mode != "login" {
 		return RunBot{}, errors.New("invalid TestBot enrollment mode")
 	}
-	if !containsPreflightRange(activePreflightRanges(ctx, r.reserved), in.Mobile) {
+	if !r.LabSessionAuthorized(ctx, in.Mobile) {
 		if mode == "register" {
 			return RunBot{}, errors.New("mobile is not reserved for TestBot registration")
 		}
-		if _, ok := r.loginMobiles[in.Mobile]; !ok {
-			return RunBot{}, errors.New("mobile is not authorized for TestBot login")
-		}
-		mode = "login" // Never look up or register a number outside the reserved range.
+		return RunBot{}, errors.New("mobile is not authorized for TestBot login")
 	}
 	if mode == "login" && in.Password == "" {
 		return RunBot{}, errors.New("password is required")

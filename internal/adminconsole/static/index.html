@@ -398,7 +398,7 @@
           </fieldset>
 
           <fieldset id="ranges-builder" class="ranges-fieldset">
-            <legend>TestBot 预留号段策略（不影响独立 login_mobiles 名单登录）</legend>
+            <legend>TestBot 预留号段策略（注册与密码登录共用）</legend>
             <div class="ranges-toolbar">
               <div class="ranges-modes" role="radiogroup" aria-label="TestBot 号段策略">
                 <label class="radio-chip"><input type="radio" id="ranges-mode-inherit" name="rangesMode" value="inherit" checked>沿用启动配置 (null)</label>
@@ -419,7 +419,7 @@
             <div id="ranges-json-panel" class="wide-field" hidden>
               <label class="wide-field">高级 JSON（严格拒绝重复键、未知字段、0 开头前缀、重叠区间与超过 100 个号码）
                 <textarea name="testbotRanges" rows="4" spellcheck="false" aria-describedby="ranges-note"></textarea>
-                <span id="ranges-note">null 使用启动号段，[] 停用预留号段；示例前缀须替换为已授权测试预留号段。</span>
+                <span id="ranges-note">null 使用启动号段，[] 停用号段内的注册与登录授权；仅添加已授权测试号码，单号起止尾号填相同值。</span>
               </label>
             </div>
             <p id="ranges-error" class="inline-error" role="status"></p>
