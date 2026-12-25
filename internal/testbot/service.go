@@ -48,6 +48,8 @@ type Service struct {
 	uid               uint64
 	signMu            sync.Mutex
 	lastSignTimestamp int64
+	labMu             sync.RWMutex
+	labQuota          *testlab.Store
 	lab               *testlab.Store
 	labRequired       bool
 	labAccount        [32]byte
@@ -89,14 +91,32 @@ func (s *Service) List(context.Context, ListInput) (ListOutput, error) {
 
 // ConfigureLab coordinates the fixed-account entry with the mobile account pool.
 func (s *Service) ConfigureLab(store *testlab.Store, key []byte) {
+	s.labMu.Lock()
+	defer s.labMu.Unlock()
 	s.labRequired = true
-	if len(key) >= 32 {
+	if store != nil && len(key) >= 32 {
 		s.lab = store
 		s.labAccount = labAccountIndex(key, s.creds.Area, s.creds.Mobile)
 	}
 }
 
+func (s *Service) ConfigureLabUnavailable() { s.ConfigureLab(nil, nil) }
+
+func (s *Service) ClearLabRequirement() {
+	s.labMu.Lock()
+	defer s.labMu.Unlock()
+	s.labRequired = s.lab != nil
+}
+
+func (s *Service) ConfigureLabQuota(store *testlab.Store) {
+	s.labMu.Lock()
+	defer s.labMu.Unlock()
+	s.labQuota = store
+}
+
 func (s *Service) Call(ctx context.Context, input CallInput) (CallOutput, error) {
+	s.labMu.RLock()
+	defer s.labMu.RUnlock()
 	endpoint, ok := s.endpoints[input.Endpoint]
 	if !ok {
 		return CallOutput{}, fmt.Errorf("unknown testbot endpoint %q", input.Endpoint)
@@ -231,6 +251,10 @@ func (s *Service) callWithToken(ctx context.Context, endpoint Endpoint, input Ca
 	}
 	if s.lab != nil {
 		if err := s.lab.ReserveLegacyApp(ctx); err != nil {
+			return CallOutput{}, err
+		}
+	} else if s.labQuota != nil {
+		if err := s.labQuota.ReserveUncoordinatedApp(ctx); err != nil {
 			return CallOutput{}, err
 		}
 	}

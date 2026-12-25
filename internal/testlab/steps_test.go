@@ -34,7 +34,7 @@ func expectReservation(mock sqlmock.Sqlmock, input StepInput) {
 		WillReturnRows(sqlmock.NewRows([]string{"seq", "uid", "kind", "outcome", "started_at", "elapsed_ms", "evidence"}))
 	mock.ExpectExec("UPDATE ps_devtools_lab_step SET outcome='unknown'").WithArgs(input.RunID).
 		WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectQuery("SELECT touched_at <=").WithArgs(input.RunID).
+	mock.ExpectQuery("SELECT touched_at <=").WithArgs(int64(1800), input.RunID).
 		WillReturnRows(sqlmock.NewRows([]string{"expired"}).AddRow(false))
 	mock.ExpectQuery("SELECT lease_run FROM ps_devtools_lab_bot").WithArgs(input.UID).
 		WillReturnRows(sqlmock.NewRows([]string{"lease_run"}).AddRow(input.RunID))

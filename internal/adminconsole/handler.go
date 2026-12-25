@@ -40,6 +40,7 @@ type Store interface {
 
 type Options struct {
 	Lab                  LabService
+	TestLabStatus        func() TestLabStatus
 	LabAudit             LabAudit
 	Operations           Operations
 	Monitor              MonitorReader
@@ -108,6 +109,7 @@ func New(opts Options) (*Handler, error) {
 	h.routes.Handle("GET /style.css", files)
 	h.routes.HandleFunc("GET /api/overview", h.overview)
 	h.routes.HandleFunc("GET /api/config/current", h.current)
+	h.routes.HandleFunc("GET /api/lab/status", h.labStatus)
 	h.routes.HandleFunc("GET /api/config/versions", h.versions)
 	h.routes.HandleFunc("GET /api/config/audit", h.adminAudit)
 	h.routes.HandleFunc("GET /api/calls", h.calls)
@@ -207,6 +209,7 @@ type configCurrent struct {
 	BaselineSettings   runtimeconfig.Settings `json:"baseline_settings"`
 	DisableableTools   []string               `json:"disableable_tools"`
 	QueryRowsSupported bool                   `json:"query_rows_supported"`
+	TestLabStatus      TestLabStatus          `json:"test_lab_status"`
 }
 
 func (h *Handler) config(ctx context.Context) configCurrent {
@@ -215,6 +218,7 @@ func (h *Handler) config(ctx context.Context) configCurrent {
 		Settings: runtimeconfig.BaselineSettings(), BaselineSettings: runtimeconfig.BaselineSettings(),
 		DisableableTools:   h.opts.ToolNames,
 		QueryRowsSupported: h.opts.Supported && !h.opts.QueryRowsUnsupported,
+		TestLabStatus:      h.testLabStatus(),
 	}
 	if h.opts.ConfigStatus != nil {
 		settings.Effective = h.opts.ConfigStatus()

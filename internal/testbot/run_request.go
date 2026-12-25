@@ -71,6 +71,8 @@ type RunRequest struct {
 }
 
 func (r *Run) Call(ctx context.Context, in RunRequest) (CallOutput, error) {
+	r.labMu.RLock()
+	defer r.labMu.RUnlock()
 	if in.RunID != "" || in.OpID != "" || in.Language != "" || in.Platform != "" {
 		return CallOutput{}, errors.New("invalid_run")
 	}
@@ -160,6 +162,11 @@ func (r *Run) call(ctx context.Context, in RunRequest, mobile *MobileRun, ledger
 		}
 		if r.lab != nil {
 			if err := r.lab.ReserveLegacyApp(ctx); err != nil {
+				r.mu.Unlock()
+				return CallOutput{}, err
+			}
+		} else if r.labQuota != nil {
+			if err := r.labQuota.ReserveUncoordinatedApp(ctx); err != nil {
 				r.mu.Unlock()
 				return CallOutput{}, err
 			}

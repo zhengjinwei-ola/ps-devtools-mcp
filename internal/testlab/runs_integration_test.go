@@ -2,6 +2,7 @@ package testlab
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -26,11 +27,24 @@ func TestMySQLRunLedger(t *testing.T) {
 	if err != nil || (!strings.HasPrefix(path, "/private/tmp/") && !strings.HasPrefix(path, "/tmp/")) {
 		t.Fatal("an isolated temporary Unix socket is required")
 	}
-	store, err := Open(dsn)
+	if cfg.DBName != "config" || cfg.User == "" || cfg.Passwd == "" || cfg.MultiStatements || cfg.AllowAllFiles {
+		t.Fatal("an isolated config schema and restricted database user are required")
+	}
+	cfg.ParseTime = true
+	cfg.Loc = time.UTC
+	cfg.Timeout = 2 * time.Second
+	cfg.ReadTimeout = 3 * time.Second
+	cfg.WriteTimeout = 3 * time.Second
+	connector, err := mysql.NewConnector(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = store.Close() })
+	openStore := func() *Store {
+		db := sql.OpenDB(connector)
+		t.Cleanup(func() { _ = db.Close() })
+		return NewStore(db)
+	}
+	store := openStore()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
@@ -100,11 +114,7 @@ func TestMySQLRunLedger(t *testing.T) {
 		t.Fatalf("stop during transport: %+v err=%v", stopping, err)
 	}
 
-	reopened, err := Open(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = reopened.Close() })
+	reopened := openStore()
 	if err := reopened.Recover(ctx); err != nil {
 		t.Fatal(err)
 	}

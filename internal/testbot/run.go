@@ -64,7 +64,7 @@ func NewMobileRun(adapter mobileEnrollmentAdapter, area string, reserved []Prefl
 		return nil, err
 	}
 	run.fixtures = nil
-	return &MobileRun{Run: run, area: area, reserved: append([]PreflightRange(nil), reserved...), mobiles: make(map[string]bool)}, nil
+	return &MobileRun{Run: run, area: area, reserved: append([]PreflightRange(nil), reserved...), mobiles: make(map[string]bool), labAccounts: make(map[string]labAccount)}, nil
 }
 
 func labAccountIndex(secret []byte, area, mobile string) [32]byte {
@@ -79,30 +79,52 @@ func labAccountIndex(secret []byte, area, mobile string) [32]byte {
 
 // ConfigureLab enables coordination for existing and Lab sessions.
 func (r *MobileRun) ConfigureLab(store *testlab.Store, key []byte, fixedArea, fixedMobile string) error {
-	r.ConfigureLabUnavailable()
+	r.labMu.Lock()
+	defer r.labMu.Unlock()
+	r.labRequired = true
 	if store == nil || len(key) < 32 {
 		return testlab.ErrUnavailable
 	}
-	r.lab = store
-	r.labKey = append([]byte(nil), key...)
-	r.labGenerations = make(map[string]uint64)
-	r.labAccounts = make(map[string]labAccount)
-	r.labSessions = make(map[string]labSession)
+	if r.lab == store {
+		return nil
+	}
 	if fixedArea != "" || fixedMobile != "" {
 		area := strings.TrimLeft(strings.TrimPrefix(strings.TrimSpace(fixedArea), "+"), "0")
 		mobile := strings.TrimLeft(strings.TrimSpace(fixedMobile), "0")
 		if !digits(area, 1, 4) || !digits(mobile, 6, 15) {
-			r.ConfigureLabUnavailable()
 			return testlab.ErrUnavailable
 		}
 		r.fixedKey = labAccountIndex(key, area, mobile)
+	}
+	r.lab = store
+	r.labKey = append([]byte(nil), key...)
+	r.labGenerations = make(map[string]uint64)
+	r.labSessions = make(map[string]labSession)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for id, account := range r.labAccounts {
+		account.key = labAccountIndex(key, r.area, account.mobile)
+		r.labAccounts[id] = account
 	}
 	return nil
 }
 
 func (r *MobileRun) ConfigureLabUnavailable() {
+	r.labMu.Lock()
+	defer r.labMu.Unlock()
 	r.labRequired = true
-	r.lab = nil
+}
+
+func (r *MobileRun) ClearLabRequirement() {
+	r.labMu.Lock()
+	defer r.labMu.Unlock()
+	r.labRequired = r.lab != nil
+}
+
+func (r *MobileRun) ConfigureLabQuota(store *testlab.Store) {
+	r.labMu.Lock()
+	defer r.labMu.Unlock()
+	r.labQuota = store
 }
 
 func (r *MobileRun) LabSessionAuthorized(ctx context.Context, mobile string) bool {
@@ -114,7 +136,13 @@ func (r *MobileRun) LabSessionAuthorized(ctx context.Context, mobile string) boo
 }
 
 func (r *MobileRun) AuthorizeLabLogin(ctx context.Context, mobile string) ([32]byte, error) {
-	if r.lab == nil {
+	r.labMu.RLock()
+	defer r.labMu.RUnlock()
+	return r.authorizeLabLogin(ctx, mobile)
+}
+
+func (r *MobileRun) authorizeLabLogin(ctx context.Context, mobile string) ([32]byte, error) {
+	if !r.lab.Accepting() {
 		return [32]byte{}, testlab.ErrUnavailable
 	}
 	if !r.LabSessionAuthorized(ctx, mobile) {
@@ -129,7 +157,9 @@ func (r *MobileRun) AuthorizeLabLogin(ctx context.Context, mobile string) ([32]b
 
 // RegisterLabBot only accepts a successfully verified mobile enrollment.
 func (r *MobileRun) RegisterLabBot(ctx context.Context, botID string, in testlab.EditBotInput) (testlab.Bot, error) {
-	if r.lab == nil {
+	r.labMu.RLock()
+	defer r.labMu.RUnlock()
+	if !r.lab.Accepting() {
 		return testlab.Bot{}, testlab.ErrUnavailable
 	}
 	r.mu.Lock()
@@ -177,6 +207,8 @@ func (r *MobileRun) ConfigureLoginMobiles(raw string) error {
 }
 
 func (r *MobileRun) EnrollMobile(ctx context.Context, in MobileEnrollmentInput) (RunBot, error) {
+	r.labMu.RLock()
+	defer r.labMu.RUnlock()
 	if !digits(in.Mobile, 6, 15) || in.Mobile[0] == '0' {
 		return RunBot{}, errors.New("invalid TestBot mobile number")
 	}
@@ -317,8 +349,8 @@ func (r *MobileRun) EnrollMobile(ctx context.Context, in MobileEnrollmentInput) 
 	defer r.mu.Unlock()
 	r.identities[botID] = identity
 	r.devices[botID] = device
+	r.labAccounts[botID] = labAccount{mobile: in.Mobile, key: accountKey}
 	if r.lab != nil {
-		r.labAccounts[botID] = labAccount{mobile: in.Mobile, key: accountKey}
 		r.labGenerations[botID] = generation
 	}
 	return bot, nil
@@ -404,6 +436,8 @@ type Run struct {
 	identities     map[string]Identity
 	uids           map[uint64]bool
 	report         RunReport
+	labMu          sync.RWMutex
+	labQuota       *testlab.Store
 	lab            *testlab.Store
 	labRequired    bool
 	labGenerations map[string]uint64

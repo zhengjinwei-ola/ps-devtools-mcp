@@ -5,14 +5,14 @@ import (
 	"database/sql"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
-
-	"github.com/go-sql-driver/mysql"
 )
 
 var ErrUnavailable = errors.New("store_unavailable")
 
 type Store struct {
+	policy           atomic.Pointer[Policy]
 	db               *sql.DB
 	gate             sync.Mutex
 	appGate          sync.Mutex
@@ -23,32 +23,8 @@ type Store struct {
 	botSampler       BotSampler
 }
 
-func Open(dsn string) (*Store, error) {
-	cfg, err := mysql.ParseDSN(dsn)
-	if err != nil || cfg.User == "" || cfg.Passwd == "" || cfg.DBName != "config" ||
-		(cfg.Net != "tcp" && cfg.Net != "unix") || cfg.MultiStatements || cfg.AllowAllFiles {
-		return nil, ErrUnavailable
-	}
-	cfg.ParseTime = true
-	cfg.Loc = time.UTC
-	cfg.Timeout = 2 * time.Second
-	cfg.ReadTimeout = 3 * time.Second
-	cfg.WriteTimeout = 3 * time.Second
-	connector, err := mysql.NewConnector(cfg)
-	if err != nil {
-		return nil, ErrUnavailable
-	}
-	db := sql.OpenDB(connector)
-	db.SetMaxOpenConns(4)
-	db.SetMaxIdleConns(2)
-	db.SetConnMaxLifetime(5 * time.Minute)
-	return NewStore(db), nil
-}
-
-// NewStore takes ownership of the Lab database pool.
+// NewStore uses the console's pool, which remains owned by the console.
 func NewStore(db *sql.DB) *Store { return &Store{db: db} }
-
-func (s *Store) Close() error { return s.db.Close() }
 
 // Recover freezes active runs before any request can use stale in-memory sessions.
 func (s *Store) Recover(ctx context.Context) error {

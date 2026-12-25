@@ -24,6 +24,22 @@ type Settings struct {
 	ReadOnlyAPIMaxKB      int                     `json:"readonly_api_max_kb"`
 	DisabledTools         []string                `json:"disabled_tools"`
 	TestBotRanges         []preflightranges.Range `json:"testbot_ranges"`
+	TestLab               TestLabSettings         `json:"test_lab"`
+}
+
+type TestLabSettings struct {
+	Enabled            bool `json:"enabled"`
+	Concurrency        int  `json:"concurrency"`
+	DefaultBudget      int  `json:"default_budget"`
+	MaxBudget          int  `json:"max_budget"`
+	RequestsPerMinute  int  `json:"requests_per_minute"`
+	IdleTimeoutMinutes int  `json:"idle_timeout_minutes"`
+	RetentionDays      int  `json:"retention_days"`
+}
+
+var baselineTestLab = TestLabSettings{
+	Concurrency: 4, DefaultBudget: 16, MaxBudget: 64,
+	RequestsPerMinute: 64, IdleTimeoutMinutes: 30, RetentionDays: 30,
 }
 
 func BaselineSettings() Settings {
@@ -32,6 +48,7 @@ func BaselineSettings() Settings {
 		ReadOnlyAPITimeoutSec: MaxReadOnlyAPITimeoutSec,
 		ReadOnlyAPIMaxKB:      MaxReadOnlyAPIMaxKB,
 		DisabledTools:         []string{},
+		TestLab:               baselineTestLab,
 	}
 }
 
@@ -48,6 +65,7 @@ func ParseSettings(raw []byte, tools []string) (Settings, error) {
 		ReadOnlyAPIMaxKB      json.RawMessage `json:"readonly_api_max_kb"`
 		DisabledTools         []string        `json:"disabled_tools"`
 		TestBotRanges         json.RawMessage `json:"testbot_ranges"`
+		TestLab               json.RawMessage `json:"test_lab"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -72,6 +90,11 @@ func ParseSettings(raw []byte, tools []string) (Settings, error) {
 	}
 	if fields.DisabledTools != nil {
 		settings.DisabledTools = fields.DisabledTools
+	}
+	if len(fields.TestLab) != 0 {
+		if err := settings.TestLab.apply(fields.TestLab); err != nil {
+			return Settings{}, err
+		}
 	}
 	if rawRanges := bytes.TrimSpace(fields.TestBotRanges); len(rawRanges) != 0 && !bytes.Equal(rawRanges, []byte("null")) {
 		var entries []json.RawMessage
@@ -104,7 +127,38 @@ func ParseSettings(raw []byte, tools []string) (Settings, error) {
 func (s Settings) valid() bool {
 	return s.RedisMaxItems >= 1 && s.RedisMaxItems <= MaxRedisItems &&
 		s.ReadOnlyAPITimeoutSec >= 1 && s.ReadOnlyAPITimeoutSec <= MaxReadOnlyAPITimeoutSec &&
-		s.ReadOnlyAPIMaxKB >= MinReadOnlyAPIMaxKB && s.ReadOnlyAPIMaxKB <= MaxReadOnlyAPIMaxKB
+		s.ReadOnlyAPIMaxKB >= MinReadOnlyAPIMaxKB && s.ReadOnlyAPIMaxKB <= MaxReadOnlyAPIMaxKB &&
+		s.TestLab.valid()
+}
+
+func (s *TestLabSettings) apply(raw json.RawMessage) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return errInvalidSettings
+	}
+	targets := map[string]any{
+		"enabled": &s.Enabled, "concurrency": &s.Concurrency,
+		"default_budget": &s.DefaultBudget, "max_budget": &s.MaxBudget,
+		"requests_per_minute": &s.RequestsPerMinute, "idle_timeout_minutes": &s.IdleTimeoutMinutes,
+		"retention_days": &s.RetentionDays,
+	}
+	for name, value := range fields {
+		target, ok := targets[name]
+		if !ok || bytes.Equal(value, []byte("null")) || json.Unmarshal(value, target) != nil {
+			return errInvalidSettings
+		}
+	}
+	return nil
+}
+
+func (s TestLabSettings) valid() bool {
+	within := func(value, maximum int) bool { return value >= 1 && value <= maximum }
+	return within(s.Concurrency, baselineTestLab.Concurrency) &&
+		within(s.DefaultBudget, min(s.MaxBudget, baselineTestLab.DefaultBudget)) &&
+		within(s.MaxBudget, baselineTestLab.MaxBudget) &&
+		within(s.RequestsPerMinute, baselineTestLab.RequestsPerMinute) &&
+		within(s.IdleTimeoutMinutes, baselineTestLab.IdleTimeoutMinutes) &&
+		within(s.RetentionDays, baselineTestLab.RetentionDays)
 }
 
 func (s Settings) clone() Settings {

@@ -6,6 +6,32 @@ import (
 	"testing"
 )
 
+func TestTestLabSettingsDefaultAndValidation(t *testing.T) {
+	defaults := TestLabSettings{
+		Concurrency: 4, DefaultBudget: 16, MaxBudget: 64,
+		RequestsPerMinute: 64, IdleTimeoutMinutes: 30, RetentionDays: 30,
+	}
+	got, err := ParseSettings([]byte(`{"redis_max_items":50}`), nil)
+	if err != nil || got.TestLab != defaults {
+		t.Fatalf("old row lab settings = %+v, error = %v", got.TestLab, err)
+	}
+	got, err = ParseSettings([]byte(`{"test_lab":{"enabled":true,"concurrency":2,"default_budget":4,"max_budget":8,"requests_per_minute":12,"idle_timeout_minutes":3,"retention_days":5}}`), nil)
+	want := TestLabSettings{Enabled: true, Concurrency: 2, DefaultBudget: 4, MaxBudget: 8, RequestsPerMinute: 12, IdleTimeoutMinutes: 3, RetentionDays: 5}
+	if err != nil || got.TestLab != want {
+		t.Fatalf("overridden lab settings = %+v, error = %v", got.TestLab, err)
+	}
+	for _, raw := range []string{
+		`null`, `{"enabled":null}`, `{"enabled":1}`, `{"concurrency":0}`, `{"concurrency":5}`,
+		`{"default_budget":17}`, `{"max_budget":15}`, `{"max_budget":65}`,
+		`{"requests_per_minute":65}`, `{"idle_timeout_minutes":31}`, `{"retention_days":31}`,
+		`{"retention_days":null}`, `{"max_budget":2.5}`, `{"unexpected":1}`,
+	} {
+		if _, err := ParseSettings([]byte(`{"test_lab":`+raw+`}`), nil); err == nil {
+			t.Errorf("accepted test_lab=%s", raw)
+		}
+	}
+}
+
 func TestParseSettingsNormalizesAndPreservesRangeStates(t *testing.T) {
 	tools := []string{"query_test_redis", "call_readonly_api", "get_mcp_info"}
 	if got, err := ParseSettings(nil, tools); err != nil || !reflect.DeepEqual(got, BaselineSettings()) {

@@ -167,7 +167,7 @@ func (s *Store) AuthorizeActor(ctx context.Context, runID, uid string, allowBloc
 	if err != nil {
 		return err
 	}
-	if err := prepareRun(ctx, tx, &run); err != nil {
+	if err := s.prepareRun(ctx, tx, &run); err != nil {
 		return err
 	}
 	if run.Status != "running" && !(allowBlocked && run.Status == "blocked") {
@@ -177,6 +177,9 @@ func (s *Store) AuthorizeActor(ctx context.Context, runID, uid string, allowBloc
 }
 
 func (s *Store) BeginStep(ctx context.Context, input StepInput) (Step, bool, error) {
+	if !s.Accepting() {
+		return Step{}, false, ErrUnavailable
+	}
 	if !uuidPattern.MatchString(input.RunID) || !uuidPattern.MatchString(input.OpID) ||
 		!intentPattern.MatchString(input.Fingerprint) || input.Kind != "app" && input.Kind != "login" {
 		return Step{}, false, ErrInvalid
@@ -187,6 +190,9 @@ func (s *Store) BeginStep(ctx context.Context, input StepInput) (Step, bool, err
 	if input.Kind == "app" {
 		s.appGate.Lock()
 		defer s.appGate.Unlock()
+	}
+	if !s.Accepting() {
+		return Step{}, false, ErrUnavailable
 	}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
@@ -200,7 +206,7 @@ func (s *Store) BeginStep(ctx context.Context, input StepInput) (Step, bool, err
 	if step, found, err := lookupStep(ctx, tx, input.RunID, input.OpID, input.Kind, input.Fingerprint); found || err != nil {
 		return step, found, err
 	}
-	if err := prepareRun(ctx, tx, &run); err != nil {
+	if err := s.prepareRun(ctx, tx, &run); err != nil {
 		return Step{}, false, err
 	}
 	if run.Status != "running" && !(input.Kind == "login" && run.Status == "blocked") {

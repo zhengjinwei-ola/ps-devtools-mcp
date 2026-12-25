@@ -40,10 +40,12 @@ func (r *MobileRun) fingerprint(data any) string {
 
 // EnrollLab authenticates an existing account on a new device for this run.
 func (r *MobileRun) EnrollLab(ctx context.Context, in MobileEnrollmentInput, runID, opID string, expectedUID uint64) (RunBot, error) {
+	r.labMu.RLock()
+	defer r.labMu.RUnlock()
 	if in.Mode != "login" || in.Password == "" || expectedUID == 0 {
 		return RunBot{}, testlab.ErrInvalid
 	}
-	key, err := r.AuthorizeLabLogin(ctx, in.Mobile)
+	key, err := r.authorizeLabLogin(ctx, in.Mobile)
 	if err != nil {
 		return RunBot{}, err
 	}
@@ -121,13 +123,18 @@ func (r *MobileRun) recordedLabLogin(runID string, seq int, uid uint64) (RunBot,
 }
 
 func (r *MobileRun) Call(ctx context.Context, in RunRequest) (CallOutput, error) {
+	r.labMu.RLock()
+	defer r.labMu.RUnlock()
 	if in.RunID == "" {
 		if !r.legacySessionAuthorized(ctx, in.BotID) {
 			return CallOutput{}, testlab.ErrSession
 		}
-		return r.Run.Call(ctx, in)
+		if in.OpID != "" || in.Language != "" || in.Platform != "" {
+			return CallOutput{}, errors.New("invalid_run")
+		}
+		return r.Run.call(ctx, in, nil, nil)
 	}
-	if r.lab == nil {
+	if !r.lab.Accepting() {
 		return CallOutput{}, testlab.ErrUnavailable
 	}
 	if in.Platform == "" {
@@ -169,6 +176,8 @@ func (r *MobileRun) beginLabApp(ctx context.Context, ledger labAppLedger, in Run
 }
 
 func (r *MobileRun) UpdateLabRun(ctx context.Context, in testlab.UpdateRunInput) (testlab.Run, error) {
+	r.labMu.RLock()
+	defer r.labMu.RUnlock()
 	if r.lab == nil {
 		return testlab.Run{}, testlab.ErrUnavailable
 	}

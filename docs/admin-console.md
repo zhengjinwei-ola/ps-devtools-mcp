@@ -45,6 +45,22 @@ test ! -e configs/admin-console.json && test ! -L configs/admin-console.json &&
 
 `GET /api/calls/series` 按 `15m`、`1h`、`6h`、`24h`、`7d` 窗口返回 UTC 对齐分时桶、同一只读快照内的最近秩 `P50`/`P95`/`P99`（超过 10,000 条样本时省略分位并标记 `sample_limit_exceeded`）以及最多 20 条脱敏慢调用元数据，同筛选条件缓存 15 秒并合并并发请求。`GET /api/events` 提供进程内有界（最多 1,000 条）脱敏事件流与重启/淘汰断点标记。配置中心提供启动基线、已发布版本与实际生效快照三方对照、可视 TestBot 预留号段构建器（严格拒绝重复 JSON 键、未知字段、重叠与超 100 号码）以及发布/回滚前逐字段 Diff 预览。
 
+## Test Lab 配置
+
+配置中心的 Test Lab 项存入既有版本的 `settings_json.test_lab`，复用草稿校验、发布审计和回滚。缺少该字段的历史版本使用下表的启动基线。数值均为整数，默认预算还须小于或等于单 Run 预算上限。
+
+| 字段 | 启动基线 | 可发布范围 |
+| --- | ---: | --- |
+| `enabled` | 关闭 | 开启或关闭 |
+| `concurrency` | 4 | 1–4 个并发 Run |
+| `default_budget` | 16 | 1–16 次调用 |
+| `max_budget` | 64 | 1–64 次调用 |
+| `requests_per_minute` | 64 | 1–64 次/分钟，显式与旧入口共享 |
+| `idle_timeout_minutes` | 30 | 1–30 分钟 |
+| `retention_days` | 30 | 1–30 天 |
+
+发布和回滚沿用运行态热刷新。已经创建的 Run 保留创建时的预算。停用后，新 Run 和新显式业务请求被拒绝，已受理请求继续收口，报告、停止和核查入口仍可用，未决租约继续约束旧入口。配置中心展示已发布开关与实际状态。排查时可同时读取 `GET /api/config/current` 的 `settings.test_lab` 和 `test_lab_status`，或从 Lab 页面读取 `GET /api/lab/status`。工具发现和调用可用性需分别核对。
+
 ## 隔离验收
 
 `node --test scripts/test-admin-paths.cjs` 校验根路径和子路径下的静态资源、API、分页及写请求路径，无需额外 npm 依赖。

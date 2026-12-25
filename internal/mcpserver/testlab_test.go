@@ -7,9 +7,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/olaola-chat/ps-devtools-mcp/internal/testbot"
+	"github.com/olaola-chat/ps-devtools-mcp/internal/testlab"
 )
 
 func connectLabTestClient(t *testing.T, services Services) *mcp.ClientSession {
@@ -137,5 +139,68 @@ func TestLabMCPToolsAreMobileAndFeatureScoped(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestLabMCPDiscoveryAndHotAdmission(t *testing.T) {
+	ctx := context.Background()
+	mobile, err := testbot.NewDevMobileRun(http.DefaultClient, "99",
+		[]testbot.PreflightRange{{Prefix: "55501000", From: 1, To: 1}}, "582901", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store := testlab.NewStore(db)
+	store.SetPolicy(testlab.Policy{})
+	session := connectLabTestClient(t, Services{
+		TestBotMobileRun: mobile, TestLab: store,
+		TestBotPrincipal: func(context.Context) string { return "lab-test" },
+	})
+	list, err := session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var discovered bool
+	for _, tool := range list.Tools {
+		discovered = discovered || tool.Name == "create_test_run"
+	}
+	if !discovered {
+		t.Fatal("create_test_run disappeared while disabled")
+	}
+	call := func() *mcp.CallToolResult {
+		t.Helper()
+		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "create_test_run", Arguments: map[string]any{
+			"confirm_side_effect": true, "create_key": "00000000-0000-4000-8000-000000000001",
+			"title": "local", "uids": []string{"1"},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	assertCode := func(code string) {
+		t.Helper()
+		res := call()
+		body, err := json.Marshal(res)
+		if err != nil || !res.IsError || !strings.Contains(string(body), code) {
+			t.Fatalf("want %s, got %s, %v", code, body, err)
+		}
+	}
+	assertCode("store_unavailable")
+	store.SetPolicy(testlab.Policy{Enabled: true, Concurrency: 1})
+	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT run_id,title,actors,status,budget,created_at,touched_at FROM ps_devtools_lab_run").
+		WillReturnRows(sqlmock.NewRows([]string{"run_id", "title", "actors", "status", "budget", "created_at", "touched_at"}))
+	mock.ExpectQuery("SELECT COUNT").WillReturnRows(sqlmock.NewRows([]string{"active"}).AddRow(1))
+	mock.ExpectRollback()
+	assertCode("rate_limited")
+	store.SetPolicy(testlab.Policy{})
+	assertCode("store_unavailable")
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
 	}
 }

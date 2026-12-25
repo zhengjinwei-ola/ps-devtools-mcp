@@ -7,7 +7,57 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/olaola-chat/ps-devtools-mcp/internal/runtimeconfig"
 )
+
+func TestPublishAndRollbackTestLabSettings(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	store := New(db)
+	for _, tc := range []struct {
+		action       string
+		base, source uint64
+		enabled      bool
+	}{
+		{action: "publish", base: 4, enabled: true},
+		{action: "rollback", base: 5, source: 4},
+	} {
+		mock.ExpectBegin()
+		mock.ExpectQuery("SELECT version_id FROM ps_devtools_config_current").
+			WillReturnRows(sqlmock.NewRows([]string{"version_id"}).AddRow(tc.base))
+		if tc.source != 0 {
+			mock.ExpectQuery("SELECT query_max_rows, settings_json FROM ps_devtools_config_versions").
+				WithArgs(tc.source).WillReturnRows(sqlmock.NewRows([]string{"query_max_rows", "settings_json"}).AddRow(25, `{}`))
+		}
+		mock.ExpectExec("INSERT INTO ps_devtools_config_versions").
+			WithArgs(25, sqlmock.AnyArg(), nullableID(tc.source), sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(int64(tc.base+1), 1))
+		mock.ExpectExec("UPDATE ps_devtools_config_current").
+			WithArgs(tc.base+1, tc.base).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec("INSERT INTO ps_devtools_admin_audit").
+			WithArgs("alice", tc.action, tc.base, tc.base+1, sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+		var v Version
+		if tc.source == 0 {
+			v, err = store.PublishSettings(ctx, "alice", tc.base, 25, []byte(`{"test_lab":{"enabled":true,"concurrency":2}}`))
+		} else {
+			v, err = store.Rollback(ctx, "alice", tc.base, tc.source)
+		}
+		want := runtimeconfig.BaselineSettings().TestLab
+		if tc.enabled {
+			want.Enabled, want.Concurrency = true, 2
+		}
+		if err != nil || v.ID != tc.base+1 || v.Settings.TestLab != want {
+			t.Fatalf("%s: version=%+v err=%v", tc.action, v, err)
+		}
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestPublishTransaction(t *testing.T) {
 	for _, scenario := range []struct {

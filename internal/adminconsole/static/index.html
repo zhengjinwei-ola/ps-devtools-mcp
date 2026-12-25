@@ -384,6 +384,19 @@
             </label>
           </div>
 
+          <fieldset class="ranges-fieldset">
+            <legend>Test Lab</legend>
+            <div class="config-fields-grid">
+              <label class="wide-field">启用 Test Lab <input name="labEnabled" type="checkbox"></label>
+              <label>并发 Run 上限 <input name="concurrency" type="number" min="1" max="4" required></label>
+              <label>默认调用预算 <input name="default_budget" type="number" min="1" max="16" required></label>
+              <label>单 Run 预算上限 <input name="max_budget" type="number" min="1" max="64" required></label>
+              <label>共享请求上限（次/分钟） <input name="requests_per_minute" type="number" min="1" max="64" required></label>
+              <label>空闲超时（分钟） <input name="idle_timeout_minutes" type="number" min="1" max="30" required></label>
+              <label>报告保留（天） <input name="retention_days" type="number" min="1" max="30" required></label>
+            </div>
+          </fieldset>
+
           <fieldset id="ranges-builder" class="ranges-fieldset">
             <legend>TestBot 预留号段策略（不影响独立 login_mobiles 名单登录）</legend>
             <div class="ranges-toolbar">
@@ -537,6 +550,7 @@
           <button id="lab-bots-tab" type="button" aria-pressed="true">账号池</button>
           <button id="lab-runs-tab" type="button" aria-pressed="false">测试任务</button>
         </div>
+        <p id="lab-availability"></p>
         <p id="lab-status" role="status"></p>
         <section id="lab-bots" aria-label="账号池">
           <form id="lab-bot-filter" class="lab-toolbar">

@@ -10,8 +10,26 @@ import (
 	"time"
 
 	"github.com/olaola-chat/ps-devtools-mcp/internal/adminstore"
+	"github.com/olaola-chat/ps-devtools-mcp/internal/runtimeconfig"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/testlab"
 )
+
+type TestLabStatus struct {
+	Available bool                          `json:"available"`
+	State     string                        `json:"state"`
+	Settings  runtimeconfig.TestLabSettings `json:"settings"`
+}
+
+func (h *Handler) testLabStatus() TestLabStatus {
+	if h.opts.TestLabStatus != nil {
+		return h.opts.TestLabStatus()
+	}
+	return TestLabStatus{State: "unavailable", Settings: runtimeconfig.BaselineSettings().TestLab}
+}
+
+func (h *Handler) labStatus(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, h.testLabStatus())
+}
 
 // LabService adapts the shared MCP Lab service to the console. Return the same
 // report page used by MCP and, when available, a pending count from the same

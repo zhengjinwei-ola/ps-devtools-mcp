@@ -199,7 +199,8 @@ func labToolError(err error) *mcp.CallToolResult {
 	return result
 }
 
-func addLabTools(server *toolRegistry, mobile *testbot.MobileRun, lab *testlab.Store, principal func(context.Context) string) {
+func addLabTools(server *toolRegistry, mobile *testbot.MobileRun, lab *testlab.Store, ready func() bool, principal func(context.Context) string) {
+	available := func() bool { return lab != nil && (ready == nil || ready()) }
 	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true}
 	addLabTool(server, &mcp.Tool{
 		Name: "create_testbot", Description: "Start a 004 App session. Only reserved numbers can register. An explicit Lab Run accepts authorized password login for its expected UID only.",
@@ -214,6 +215,9 @@ func addLabTools(server *toolRegistry, mobile *testbot.MobileRun, lab *testlab.S
 		enroll := testbot.MobileEnrollmentInput{Mobile: in.Mobile, Password: in.Password, Mode: in.Mode}
 		if !args.hasAny("run_id", "expected_uid", "op_id") {
 			return mobile.EnrollMobile(ctx, enroll)
+		}
+		if !available() {
+			return nil, testlab.ErrUnavailable
 		}
 		uid, err := strconv.ParseUint(in.ExpectedUID, 10, 64)
 		if err != nil || uid == 0 || strconv.FormatUint(uid, 10) != in.ExpectedUID || in.RunID == "" || in.OpID == "" {
@@ -230,6 +234,9 @@ func addLabTools(server *toolRegistry, mobile *testbot.MobileRun, lab *testlab.S
 		}
 		request := in.RunRequest
 		if args.hasAny("run_id", "op_id", "language", "platform") {
+			if !available() {
+				return nil, testlab.ErrUnavailable
+			}
 			if in.RunID == "" || in.OpID == "" {
 				return nil, errLabArguments
 			}
@@ -249,7 +256,7 @@ func addLabTools(server *toolRegistry, mobile *testbot.MobileRun, lab *testlab.S
 		if in.RunID == "" || in.AfterSeq < 0 {
 			return nil, errLabArguments
 		}
-		if lab == nil {
+		if !available() {
 			return nil, testlab.ErrUnavailable
 		}
 		return lab.Report(ctx, in.RunID, in.AfterSeq)
@@ -258,7 +265,7 @@ func addLabTools(server *toolRegistry, mobile *testbot.MobileRun, lab *testlab.S
 		Name: "list_testbots", Description: "List one page of verified Test Lab accounts. An optional refresh samples read-only account data.",
 		Annotations: readOnly, OutputSchema: objectSchema[testlab.BotPage](),
 	}, principal, func(ctx context.Context, _ string, in testlab.ListBotsInput, _ labArguments) (any, error) {
-		if lab == nil {
+		if !available() {
 			return nil, testlab.ErrUnavailable
 		}
 		return lab.ListBots(ctx, in)
@@ -267,7 +274,7 @@ func addLabTools(server *toolRegistry, mobile *testbot.MobileRun, lab *testlab.S
 		Name: "save_testbot", Description: "Register a verified bot_id or edit an existing UID with its current revision.",
 		OutputSchema: objectSchema[testlab.Bot](),
 	}, principal, func(ctx context.Context, _ string, in saveBotInput, args labArguments) (any, error) {
-		if lab == nil {
+		if !available() || !lab.Accepting() {
 			return nil, testlab.ErrUnavailable
 		}
 		if !in.Confirm {
@@ -289,7 +296,7 @@ func addLabTools(server *toolRegistry, mobile *testbot.MobileRun, lab *testlab.S
 		Name: "create_test_run", Description: "Create one Lab Run and reserve all selected UIDs atomically.",
 		OutputSchema: objectSchema[testlab.Run](),
 	}, principal, func(ctx context.Context, _ string, in createRunInput, _ labArguments) (any, error) {
-		if lab == nil {
+		if !available() {
 			return nil, testlab.ErrUnavailable
 		}
 		if !in.Confirm {
@@ -301,7 +308,7 @@ func addLabTools(server *toolRegistry, mobile *testbot.MobileRun, lab *testlab.S
 		Name: "list_test_runs", Description: "List one page of Lab Runs, newest first.",
 		Annotations: readOnly, OutputSchema: objectSchema[testlab.RunPage](),
 	}, principal, func(ctx context.Context, _ string, in listRunsInput, _ labArguments) (any, error) {
-		if lab == nil {
+		if !available() {
 			return nil, testlab.ErrUnavailable
 		}
 		return lab.ListRuns(ctx, in.Status, in.Cursor)
@@ -310,7 +317,7 @@ func addLabTools(server *toolRegistry, mobile *testbot.MobileRun, lab *testlab.S
 		Name: "update_test_run", Description: "Append an assertion or resolution, resume a verified Run, stop a Run, or finish a Run.",
 		OutputSchema: objectSchema[testlab.Run](),
 	}, principal, func(ctx context.Context, actor string, in updateRunInput, _ labArguments) (any, error) {
-		if lab == nil {
+		if !available() {
 			return nil, testlab.ErrUnavailable
 		}
 		if !in.Confirm {

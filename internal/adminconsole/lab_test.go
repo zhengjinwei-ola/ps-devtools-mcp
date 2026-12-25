@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/olaola-chat/ps-devtools-mcp/internal/adminstore"
+	"github.com/olaola-chat/ps-devtools-mcp/internal/runtimeconfig"
 	"github.com/olaola-chat/ps-devtools-mcp/internal/testlab"
 )
 
@@ -52,7 +53,14 @@ func TestLabAuthorizationAndAudit(t *testing.T) {
 	for _, prefix := range []string{"", "/ps-devtools/admin"} {
 		t.Run("mount"+prefix, func(t *testing.T) {
 			fixture := new(labFixture)
-			h, err := New(Options{Origin: origin, Lab: fixture, LabAudit: fixture})
+			effective := runtimeconfig.BaselineSettings().TestLab
+			effective.Enabled = true
+			h, err := New(Options{
+				Origin: origin, Lab: fixture, LabAudit: fixture,
+				TestLabStatus: func() TestLabStatus {
+					return TestLabStatus{State: "unavailable", Settings: effective}
+				},
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -77,6 +85,13 @@ func TestLabAuthorizationAndAudit(t *testing.T) {
 				return w.Body.String()
 			}
 			request("GET", "/lab.js", "viewer", "", "", "", 200)
+			status := request("GET", "/api/lab/status", "viewer", "", "", "", 200)
+			if !strings.Contains(status, `"available":false,"state":"unavailable","settings":{"enabled":true`) {
+				t.Fatalf("expected the effective settings and separate availability, got %s", status)
+			}
+			if body := request("GET", "/api/config/current", "viewer", "", "", "", 200); !strings.Contains(body, `"test_lab_status":`+strings.TrimSpace(status)) {
+				t.Fatalf("config response lacks lab status: %s", body)
+			}
 			bots := "/api/lab/bots?q=private-note&tag=restricted&free=true&refresh=true"
 			viewer := request("GET", bots, "viewer", "", "", "", 200)
 			if strings.Contains(viewer, "private-note") || strings.Contains(viewer, "balance") ||

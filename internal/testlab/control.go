@@ -60,7 +60,7 @@ func (s *Store) UpdateRun(ctx context.Context, input UpdateRunInput) (Run, error
 	if _, found, err := lookupStep(ctx, tx, input.RunID, input.OpID, input.Action, digest); found || err != nil {
 		return run, err
 	}
-	if err := prepareRun(ctx, tx, &run); err != nil {
+	if err := s.prepareRun(ctx, tx, &run); err != nil {
 		return Run{}, err
 	}
 	if input.ExpectedSeq != run.LastSeq {
@@ -200,7 +200,7 @@ func persistStatus(ctx context.Context, tx *sql.Tx, run Run) error {
 }
 
 // refreshRun uses the database clock and freezes stale in-flight work before considering idle expiry.
-func refreshRun(ctx context.Context, tx *sql.Tx, run *Run) error {
+func (s *Store) refreshRun(ctx context.Context, tx *sql.Tx, run *Run) error {
 	if run.Status != "running" && run.Status != "stopping" && run.Status != "blocked" {
 		return nil
 	}
@@ -222,7 +222,7 @@ func refreshRun(ctx context.Context, tx *sql.Tx, run *Run) error {
 		return nil
 	}
 	var expired bool
-	err = tx.QueryRowContext(ctx, `SELECT touched_at <= UTC_TIMESTAMP(6) - INTERVAL 30 MINUTE FROM ps_devtools_lab_run WHERE run_id=?`, run.RunID).Scan(&expired)
+	err = tx.QueryRowContext(ctx, `SELECT touched_at <= UTC_TIMESTAMP(6) - INTERVAL ? SECOND FROM ps_devtools_lab_run WHERE run_id=?`, int64(s.currentPolicy().IdleTimeout/time.Second), run.RunID).Scan(&expired)
 	if err != nil {
 		return ErrUnavailable
 	}
@@ -244,9 +244,9 @@ func refreshRun(ctx context.Context, tx *sql.Tx, run *Run) error {
 }
 
 // prepareRun commits an ingress transition that bars the caller from proceeding.
-func prepareRun(ctx context.Context, tx *sql.Tx, run *Run) error {
+func (s *Store) prepareRun(ctx context.Context, tx *sql.Tx, run *Run) error {
 	previous := run.Status
-	if err := refreshRun(ctx, tx, run); err != nil {
+	if err := s.refreshRun(ctx, tx, run); err != nil {
 		return err
 	}
 	if previous != run.Status {
@@ -259,13 +259,14 @@ func prepareRun(ctx context.Context, tx *sql.Tx, run *Run) error {
 }
 
 func (s *Store) Reap(ctx context.Context) error {
+	policy := s.currentPolicy()
 	rows, err := s.db.QueryContext(ctx, `SELECT run.run_id FROM ps_devtools_lab_run AS run
 		WHERE (run.status IN ('running','stopping','blocked') AND EXISTS (
 			SELECT 1 FROM ps_devtools_lab_step AS step WHERE step.run_id=run.run_id
 			AND step.outcome='pending' AND step.started_at <= UTC_TIMESTAMP(6) - INTERVAL 60 SECOND
-		)) OR (run.status='running' AND run.touched_at <= UTC_TIMESTAMP(6) - INTERVAL 30 MINUTE)
-		OR (run.status IN ('passed','failed','stopped','expired') AND run.touched_at <= UTC_TIMESTAMP(6) - INTERVAL 30 DAY)
-		ORDER BY run.touched_at,run.run_id LIMIT 50`)
+		)) OR (run.status='running' AND run.touched_at <= UTC_TIMESTAMP(6) - INTERVAL ? SECOND)
+		OR (run.status IN ('passed','failed','stopped','expired') AND run.touched_at <= UTC_TIMESTAMP(6) - INTERVAL ? SECOND)
+		ORDER BY run.touched_at,run.run_id LIMIT 50`, int64(policy.IdleTimeout/time.Second), int64(policy.Retention/time.Second))
 	if err != nil {
 		return ErrUnavailable
 	}
@@ -304,7 +305,7 @@ func (s *Store) reapRun(ctx context.Context, id string) error {
 	}
 	if terminal(run.Status) {
 		var eligible bool
-		if tx.QueryRowContext(ctx, `SELECT touched_at <= UTC_TIMESTAMP(6) - INTERVAL 30 DAY FROM ps_devtools_lab_run WHERE run_id=?`, id).Scan(&eligible) != nil {
+		if tx.QueryRowContext(ctx, `SELECT touched_at <= UTC_TIMESTAMP(6) - INTERVAL ? SECOND FROM ps_devtools_lab_run WHERE run_id=?`, int64(s.currentPolicy().Retention/time.Second), id).Scan(&eligible) != nil {
 			return ErrUnavailable
 		}
 		if !eligible {
@@ -324,7 +325,7 @@ func (s *Store) reapRun(ctx context.Context, id string) error {
 		}
 		return commit(tx)
 	}
-	if err := refreshRun(ctx, tx, &run); err != nil {
+	if err := s.refreshRun(ctx, tx, &run); err != nil {
 		return err
 	}
 	return commit(tx)

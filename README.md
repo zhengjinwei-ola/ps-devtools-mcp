@@ -41,6 +41,10 @@ TestBot 的手机号和密码仅从环境变量读取，业务 Token 只缓存�
 
 首次设密的测试密码由 004 私有环境变量 `PS_MCP_TESTBOT_REGISTRATION_PASSWORD` 提供。缺失时新号在发码前停止，已有号仍可用 `password` 参数登录。设密是注册流程内的固定调用，不扩大通用请求的允许路径。验收大区需按注册 UID 回查 `xs_user_bigarea`。
 
+### Test Lab 持久 Run（默认停用）
+
+在控制台的配置中心发布 Test Lab 开关及限额。Test Lab 沿用控制台 MySQL 连接和既有 TestBot HTTP 服务，新增环境变量为零。部署需要由迁移身份预建三张 Lab 表，服务使用现有控制台账号的表级 DML 权限。启用、旧密钥迁移和回退见 [部署说明](docs/deploy-server.md#test-lab-部署与回退)，显式 Run 操作见 [版本对照指南](docs/test-lab-version-comparison.md)。
+
 ### 批量候选只读预检（默认关闭）
 
 `preflight_testbot_candidates` 接收 `area`（区号字符串）和 `numbers`（1–16 个不重复号码字符串），只使用固定 004 域名的签名 App 请求调用 `POST /account/mobileExist`。返回 `candidates`，每项只有从 1 开始的 `index` 和 `status`：`candidate`、`exists`、`signup_disallowed` 或 `unknown`（查询失败或字段缺失）。整批校验通过后才发起查询。

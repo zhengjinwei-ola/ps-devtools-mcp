@@ -96,7 +96,7 @@ func TestAdminLabWiring(t *testing.T) {
 	stats()
 	mock.ExpectQuery("SELECT seq, CAST").WithArgs(runID, opID).WillReturnRows(sqlmock.NewRows(stepColumns))
 	mock.ExpectExec("UPDATE ps_devtools_lab_step SET outcome='unknown'").WithArgs(runID).WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectQuery("SELECT touched_at <=").WithArgs(runID).WillReturnRows(sqlmock.NewRows([]string{"expired"}).AddRow(false))
+	mock.ExpectQuery("SELECT touched_at <=").WithArgs(int64(1800), runID).WillReturnRows(sqlmock.NewRows([]string{"expired"}).AddRow(false))
 	mock.ExpectRollback()
 	seq := 101
 	_, err = opts.Lab.StopRun(ctx, "alice", adminconsole.LabStopRun{RunID: runID, OpID: opID, ExpectedSeq: &seq})

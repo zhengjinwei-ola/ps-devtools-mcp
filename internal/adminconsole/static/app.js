@@ -754,6 +754,16 @@ function syncRangesFromJSONInput() {
 
 /* ---------------- Config 3-Way Compare & Draft/Rollback Diff (T05) ---------------- */
 
+const labConfigFields = [
+  ["concurrency", "Test Lab 并发 Run 上限", 4],
+  ["default_budget", "Test Lab 默认调用预算", 16],
+  ["max_budget", "Test Lab 单 Run 预算上限", 64],
+  ["requests_per_minute", "Test Lab 与旧入口每分钟请求上限", 64],
+  ["idle_timeout_minutes", "Test Lab 空闲超时（分钟）", 30],
+  ["retention_days", "Test Lab 报告保留（天）", 30]
+];
+const labSwitchLabel = (enabled) => enabled ? "启用" : "停用";
+
 function configMetrics(id, snapshot) {
   if (!snapshot) return;
   const live = snapshot.effective;
@@ -770,6 +780,8 @@ function configMetrics(id, snapshot) {
     ["只读 API 响应上限（KB）", settings?.readonly_api_max_kb],
     ["停用工具", settings?.disabled_tools?.join("、") || "无"],
     ["TestBot 预留号段", formatRangeValue(settings?.testbot_ranges)],
+    ["Test Lab 发布开关", snapshot.published ? labSwitchLabel((snapshot.published.settings ?? snapshot.settings)?.test_lab?.enabled) : null],
+    ["Test Lab 实际状态", labAvailabilityLabel(snapshot.test_lab_status)],
     ["最近同步检查", formatDate(live?.checked_at)]
   ]);
 }
@@ -786,7 +798,10 @@ function renderConfigTriCompare(snapshot) {
     ["只读 API 超时（秒）", baseSet.readonly_api_timeout_sec, pubSet.readonly_api_timeout_sec, effSet.readonly_api_timeout_sec],
     ["只读 API 响应上限（KB）", baseSet.readonly_api_max_kb, pubSet.readonly_api_max_kb, effSet.readonly_api_max_kb],
     ["停用工具", (baseSet.disabled_tools ?? []).join("、") || "无", (pubSet.disabled_tools ?? []).join("、") || "无", (effSet.disabled_tools ?? []).join("、") || "无"],
-    ["TestBot 预留号段", formatRangeValue(baseSet.testbot_ranges ?? null), formatRangeValue(pubSet.testbot_ranges ?? null), formatRangeValue(effSet.testbot_ranges ?? null)]
+    ["TestBot 预留号段", formatRangeValue(baseSet.testbot_ranges ?? null), formatRangeValue(pubSet.testbot_ranges ?? null), formatRangeValue(effSet.testbot_ranges ?? null)],
+    ["Test Lab 开关", labSwitchLabel(baseSet.test_lab?.enabled), labSwitchLabel(pubSet.test_lab?.enabled), effSet.test_lab ? labSwitchLabel(effSet.test_lab.enabled) : null],
+    ...labConfigFields.map(([key, label, baseline]) =>
+      [label, baseSet.test_lab?.[key] ?? baseline, pubSet.test_lab?.[key] ?? baseline, effSet.test_lab?.[key]])
   ].map(([name, bVal, pVal, eVal]) => {
     const synced = String(pVal ?? "") === String(eVal ?? "");
     return [name, bVal, pVal, eVal, synced ? badge("已对齐", "ok") : badge("待同步 / 差异", "warn")];
@@ -807,6 +822,10 @@ function computeSettingsDiff(oldRows, oldSet, newRows, newSet) {
   const newTools = [...(newSet?.disabled_tools ?? [])].sort().join("、") || "无";
   pushIf("停用工具", oldTools, newTools);
   pushIf("TestBot 预留号段", formatRangeValue(oldSet?.testbot_ranges ?? null), formatRangeValue(newSet?.testbot_ranges ?? null));
+  pushIf("Test Lab 开关", labSwitchLabel(oldSet?.test_lab?.enabled), labSwitchLabel(newSet?.test_lab?.enabled));
+  for (const [key, label, baseline] of labConfigFields) {
+    pushIf(label, oldSet?.test_lab?.[key] ?? baseline, newSet?.test_lab?.[key] ?? baseline);
+  }
   return diffs;
 }
 
@@ -1353,6 +1372,10 @@ async function loadCurrent() {
   form.elements.apiTimeout.valueAsNumber = Number(settings.readonly_api_timeout_sec ?? 12);
   form.elements.apiMaxKB.value = settings.readonly_api_max_kb ?? 2048;
   form.elements.apiMaxKB.valueAsNumber = Number(settings.readonly_api_max_kb ?? 2048);
+  form.elements.labEnabled.checked = settings.test_lab?.enabled === true;
+  for (const [key, , baseline] of labConfigFields) {
+    form.elements[key].valueAsNumber = settings.test_lab?.[key] ?? baseline;
+  }
   setRangesState(settings.testbot_ranges ?? null);
 
   const selectedTools = settings.disabled_tools ?? [];
@@ -1396,13 +1419,13 @@ async function loadPage(buttonId, path, cursor, render) {
 function loadVersions() {
   return loadPage("versions-next", "api/config/versions", "", (items, empty) => {
     versionCache = items;
-    const columns = ["版本", "行数上限", "Redis 条目", "API 超时（秒）", "API 上限（KB）", "停用工具", "TestBot 预留号段", "回滚来源", "创建时间"];
+    const columns = ["版本", "行数上限", "Redis 条目", "API 超时（秒）", "API 上限（KB）", "停用工具", "TestBot 预留号段", "Test Lab 开关", "回滚来源", "创建时间"];
     if (canWrite()) columns.push("操作");
     table("versions", columns, items.map((item) => {
       const settings = item.settings ?? config?.baseline_settings ?? {};
       const values = [version(item.id), item.max_rows, settings.redis_max_items,
         settings.readonly_api_timeout_sec, settings.readonly_api_max_kb, settings.disabled_tools?.join("、") || "无",
-        formatRangeValue(settings.testbot_ranges ?? null),
+        formatRangeValue(settings.testbot_ranges ?? null), labSwitchLabel(settings.test_lab?.enabled),
         version(item.rollback_from), formatDate(item.created_at)];
       if (canWrite()) {
         const button = text("button", "预览并回滚", "ghost-btn");
@@ -2266,7 +2289,11 @@ function readConfig(form) {
       readonly_api_timeout_sec: num(fields.apiTimeout),
       readonly_api_max_kb: num(fields.apiMaxKB),
       disabled_tools: selectedOpts,
-      testbot_ranges: ranges
+      testbot_ranges: ranges,
+      test_lab: {
+        enabled: fields.labEnabled.checked,
+        ...Object.fromEntries(labConfigFields.map(([key]) => [key, num(fields[key])]))
+      }
     }
   };
 }

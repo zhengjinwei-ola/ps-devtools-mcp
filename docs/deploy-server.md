@@ -23,6 +23,22 @@
 
 切换前先确认 MCP 新二进制的独立发布路径、网络出站和流水线绑定；获批后更新私有配置并重启 MCP，核对 `tools/list` 和只读计划，再单独获准触发。若要撤回，移除相应服务 URL（或清空所有 URL）并按批准重启 MCP；不恢复本机发布路径。历史可继续保留。
 
+## Test Lab 部署与回退
+
+Test Lab 复用已解析的控制台 MySQL 连接，schema 固定为 `config`。现有控制台连接必须可用，HTTP 进程必须已能提供带鉴权的 TestBot 服务。沿用该 MySQL 身份，为其补充下列 DML 权限。由独立迁移身份在目标库应用 [003](../migrations/003_test_lab.sql)，服务启动期间不执行 DDL。通用业务查询身份不应获得这三张表的权限。
+
+| 表 | 运行权限 |
+| --- | --- |
+| `config.ps_devtools_lab_bot` | SELECT、INSERT、UPDATE |
+| `config.ps_devtools_lab_run` | SELECT、INSERT、UPDATE、DELETE |
+| `config.ps_devtools_lab_step` | SELECT、INSERT、UPDATE、DELETE |
+
+现有 Supervisor 服务以部署账号运行。密钥保存在该运行身份的 OS 账号主目录下的 `.ps-devtools-testlab/account.key`，目录权限为 `0700`，文件权限为 `0600`，均由实际服务账号持有。该位置随进程重启保留，发布脚本更新安装目录期间也保留。新安装首次具备启用条件且没有账号索引记录时，服务原子创建密钥。有索引记录但密钥缺失、不可读或不合规时，启用会被阻止。
+
+如已有账号索引，经授权的运维人员应在启用新版本前，从原私有部署材料保留旧账号密钥的原始字节，按上述归属与权限原子安装到持久路径。保持原有编码和换行状态，密钥材料禁止进入 Git、日志、数据库或配置接口。现有索引无法独立确认格式合规的文件是否包含原密钥，运维需要确认恢复材料的来源。找不到原密钥时保留现有数据，等待授权恢复原私有材料。切换到新版本后，服务环境可移除旧的 `PS_MCP_TEST_LAB_ENABLED`、`PS_MCP_TEST_LAB_MYSQL_DSN` 和 `PS_MCP_TEST_LAB_ACCOUNT_KEY`。启用无需新增变量。
+
+迁移就绪后从配置中心发布 Test Lab 开关，分别检查实际状态、已鉴权的 `tools/list` 与会校验运行态的工具调用。缺库、缺表或密钥不可用时查看实际状态，其他 MCP 功能仍按各自依赖工作。运行回退使用配置中心发布关闭开关或回滚到关闭的版本。保留三张表、未决租约与密钥供报告及核查使用。旧二进制的配置解析器会拒绝含 `test_lab` 的版本，若要回退二进制，须由授权运维先确认当前版本数据与旧程序兼容。
+
 ## 历史脚本（MCP 仅保留 Supervisor 查询与独立重启）
 
 下文记录迁移前 `deploy-server.sh` 的行为，供追溯；其中发布命令、安装与接入说明不再是当前发布操作指引，不作为 Flow 故障兜底。`get_test_process_status` 和 `restart_test_process` 继续使用固定脚本的 `status` 和 `restart`，不构建或更新代码。

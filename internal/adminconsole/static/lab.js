@@ -3,7 +3,7 @@
 const lab = {
   pane: "bots", selected: new Set(), cursor: "", next: "", runID: "",
   report: null, editing: null, pendingCreate: null, pendingStop: null,
-  controller: null, timer: null, busy: false
+  controller: null, timer: null, busy: false, accepting: false, defaultBudget: null, maxBudget: 0
 };
 const labStatuses = {
   running: "执行中", stopping: "停止中", blocked: "待核查", passed: "通过",
@@ -28,6 +28,27 @@ const labAdmin = () => session?.role === "admin" && Boolean(session.csrf_token);
 const labStatus = (text) => { get("lab-status").textContent = text; };
 const labText = (tag, text) => Object.assign(document.createElement(tag), {textContent: text});
 const labLabel = (status) => labStatuses[status] ?? status;
+
+function labAvailabilityLabel(status) {
+  if (labAccepting(status)) return "可接收新任务";
+  return ({disabled: "已停用", enabled: "不可用", unavailable: "不可用"})[status?.state] ?? "状态未知";
+}
+
+const labAccepting = (status) => status?.available === true && status.state === "enabled";
+
+function renderLabAvailability(status) {
+  lab.accepting = labAccepting(status);
+  get("lab-availability").textContent = "Test Lab " + labAvailabilityLabel(status);
+  get("lab-create").hidden = !labAdmin() || !lab.accepting;
+  const budget = get("lab-budget");
+  const defaultBudget = status.settings?.default_budget;
+  lab.maxBudget = status.settings?.max_budget ?? 0;
+  if (Number.isInteger(defaultBudget) && (lab.defaultBudget === null || Number(budget.value) === lab.defaultBudget)) {
+    budget.value = String(defaultBudget);
+  }
+  lab.defaultBudget = defaultBudget;
+  budget.max = String(lab.maxBudget);
+}
 
 function labError(error) {
   const conflicts = error.payload?.conflict_uids ?? [];
@@ -55,7 +76,8 @@ function leaveLab() {
 }
 
 function enterLab() {
-  for (const id of ["lab-query-label", "lab-sample", "lab-create"]) get(id).hidden = !labAdmin();
+  for (const id of ["lab-query-label", "lab-sample"]) get(id).hidden = !labAdmin();
+  get("lab-create").hidden = true;
   return loadLab();
 }
 
@@ -191,6 +213,9 @@ async function loadLab({sample = false, append = false, focusReport = false, pol
   const read = (endpoint, params) => labRead(endpoint, params, signal);
   if (!polling) labStatus("正在读取…");
   try {
+    const status = await read("status");
+    if (signal.aborted) return;
+    renderLabAvailability(status);
     if (lab.pane === "bots") {
       const params = {cursor: lab.cursor, free: get("lab-free").checked === true};
       if (labAdmin()) Object.assign(params, {q: get("lab-query").value, refresh: sample});
@@ -389,9 +414,9 @@ function wireLab() {
   };
   get("lab-create").onsubmit = (event) => {
     event.preventDefault();
-    if (!labAdmin() || lab.busy) return;
+    if (!labAdmin() || !lab.accepting || lab.busy) return;
     const intent = {title: get("lab-title").value.trim(), uids: [...lab.selected].sort(), budget: Number(get("lab-budget").value)};
-    if (!intent.uids.length || !intent.title || !Number.isInteger(intent.budget) || intent.budget < 1 || intent.budget > 64) {
+    if (!intent.uids.length || !intent.title || !Number.isInteger(intent.budget) || intent.budget < 1 || intent.budget > lab.maxBudget) {
       labStatus("请选择角色并填写标题与调用预算。");
       return;
     }

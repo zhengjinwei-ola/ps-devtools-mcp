@@ -136,6 +136,9 @@ func readRunStats(ctx context.Context, tx *sql.Tx, run *Run) error {
 }
 
 func (s *Store) CreateRun(ctx context.Context, input CreateRunInput) (Run, error) {
+	if !s.Accepting() {
+		return Run{}, ErrUnavailable
+	}
 	uids, err := runUIDs(input.UIDs)
 	if err != nil || !uuidPattern.MatchString(input.CreateKey) {
 		return Run{}, ErrInvalid
@@ -144,15 +147,15 @@ func (s *Store) CreateRun(ctx context.Context, input CreateRunInput) (Run, error
 	if !safeText(input.Title, 80) || input.Title == "" {
 		return Run{}, ErrInvalid
 	}
-	if input.Budget == 0 {
-		input.Budget = 16
-	}
-	if input.Budget < 1 || input.Budget > 64 {
-		return Run{}, ErrInvalid
-	}
-
 	s.gate.Lock()
 	defer s.gate.Unlock()
+	policy := s.currentPolicy()
+	if !policy.Enabled {
+		return Run{}, ErrUnavailable
+	}
+	if input.Budget < 0 || input.Budget > 64 {
+		return Run{}, ErrInvalid
+	}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return Run{}, ErrUnavailable
@@ -161,7 +164,7 @@ func (s *Store) CreateRun(ctx context.Context, input CreateRunInput) (Run, error
 	existing, err := scanRun(tx.QueryRowContext(ctx, "SELECT "+runColumns+" FROM ps_devtools_lab_run WHERE create_key=? FOR UPDATE", input.CreateKey))
 	switch {
 	case err == nil:
-		if existing.Title != input.Title || existing.Budget != input.Budget || len(existing.Actors) != len(uids) {
+		if existing.Title != input.Title || input.Budget != 0 && existing.Budget != input.Budget || len(existing.Actors) != len(uids) {
 			return Run{}, ErrConflict
 		}
 		for i, actor := range existing.Actors {
@@ -176,11 +179,17 @@ func (s *Store) CreateRun(ctx context.Context, input CreateRunInput) (Run, error
 	case !errors.Is(err, ErrNotFound):
 		return Run{}, err
 	}
+	if input.Budget == 0 {
+		input.Budget = policy.DefaultBudget
+	}
+	if input.Budget > policy.MaxBudget {
+		return Run{}, ErrInvalid
+	}
 	var active int
 	if tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM ps_devtools_lab_run WHERE status IN ('running','stopping','blocked')").Scan(&active) != nil {
 		return Run{}, ErrUnavailable
 	}
-	if active >= 4 {
+	if active >= policy.Concurrency {
 		return Run{}, ErrRateLimited
 	}
 	id, err := newRunID()

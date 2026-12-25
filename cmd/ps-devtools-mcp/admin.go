@@ -81,7 +81,7 @@ func withConsoleLab(opts adminconsole.Options, lab adminconsole.LabService, audi
 	return opts
 }
 
-func serveHTTP(config appconfig.Config, services mcpserver.Services, history *testdeploy.Manager, logger *log.Logger, lab adminconsole.LabService) error {
+func serveHTTP(config appconfig.Config, services mcpserver.Services, history *testdeploy.Manager, logger *log.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	settings, err := loadAdminSettings()
@@ -118,6 +118,11 @@ func serveHTTP(config appconfig.Config, services mcpserver.Services, history *te
 	services.Audit = audit
 	services.AuditPrincipal = httptransport.Principal
 	services.Snapshot = func() runtimeconfig.Snapshot { return state.Status().Snapshot }
+	lab := wireLab(db, &services, config)
+	var consoleLab adminconsole.LabService
+	if lab.store != nil {
+		consoleLab = labConsoleAdapter{store: lab.store, mobile: services.TestBotMobileRun, ready: lab.ready}
+	}
 	operations := adminOperations(config, services, db, logger)
 	if inventory != nil {
 		operations.Inventory = inventory
@@ -139,6 +144,7 @@ func serveHTTP(config appconfig.Config, services mcpserver.Services, history *te
 		toolNames = mcpserver.RegisterProjection(registry, *backends)
 	}
 	store = adminstore.New(db, toolNames...)
+	refreshConfig(ctx, state, lab)
 	handler, err := adminconsole.New(withConsoleLab(adminconsole.Options{
 		Operations: operations,
 		Monitor:    monitorReader,
@@ -151,10 +157,11 @@ func serveHTTP(config appconfig.Config, services mcpserver.Services, history *te
 			info, _ := services.MCPInfo.Get(ctx, mcpinfo.Input{})
 			return info
 		},
-		ConfigStatus: func() any { return state.Status() },
-		FlowHistory:  func(ctx context.Context) (any, error) { return recentFlow(ctx, history) },
-		AuditStats:   func() any { return audit.Stats() },
-	}, lab, store))
+		ConfigStatus:  func() any { return state.Status() },
+		TestLabStatus: lab.status,
+		FlowHistory:   func(ctx context.Context) (any, error) { return recentFlow(ctx, history) },
+		AuditStats:    func() any { return audit.Stats() },
+	}, consoleLab, store))
 	if err != nil {
 		return err
 	}
@@ -179,11 +186,17 @@ func serveHTTP(config appconfig.Config, services mcpserver.Services, history *te
 	refreshDone := make(chan struct{})
 	go func() {
 		defer close(refreshDone)
-		pollConfig(refreshCtx, state)
+		pollConfig(refreshCtx, state, lab)
+	}()
+	janitorDone := make(chan struct{})
+	go func() {
+		defer close(janitorDone)
+		lab.runJanitor(refreshCtx, logger)
 	}()
 	defer func() {
 		cancelRefresh()
 		<-refreshDone
+		<-janitorDone
 		closeCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
 		if err := admin.Shutdown(closeCtx); err != nil {
@@ -205,19 +218,26 @@ func serveHTTP(config appconfig.Config, services mcpserver.Services, history *te
 	return runHTTP(ctx, config, server, logger, traffic)
 }
 
-func pollConfig(ctx context.Context, state *runtimeconfig.State) {
+func pollConfig(ctx context.Context, state *runtimeconfig.State, lab *labRuntime) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for {
-		queryCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		state.Refresh(queryCtx)
-		cancel()
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			refreshConfig(ctx, state, lab)
 		}
 	}
+}
+
+func refreshConfig(ctx context.Context, state *runtimeconfig.State, lab *labRuntime) {
+	queryCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	state.Refresh(queryCtx)
+	cancel()
+	labCtx, cancel := context.WithTimeout(ctx, shutdownTimeout)
+	defer cancel()
+	lab.apply(labCtx, state.Status().Snapshot.TestLab)
 }
 
 func openAdminDB(dsn string) (*sql.DB, error) {

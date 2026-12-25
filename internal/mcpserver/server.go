@@ -91,6 +91,7 @@ type Services struct {
 	TestBotMobileRun *testbot.MobileRun
 	TestLab          *testlab.Store
 	TestLabEnabled   bool
+	TestLabReady     func() bool
 	TestBotPreflight *testbot.DevPreflight
 
 	TestBotPrincipal func(context.Context) string
@@ -147,7 +148,7 @@ func fillTools(server *toolRegistry, services Services) {
 	}
 	if services.TestBotMobileRun != nil && services.TestBotPrincipal != nil {
 		if services.TestLabEnabled || services.TestLab != nil {
-			addLabTools(server, services.TestBotMobileRun, services.TestLab, services.TestBotPrincipal)
+			addLabTools(server, services.TestBotMobileRun, services.TestLab, services.TestLabReady, services.TestBotPrincipal)
 		} else {
 			addMobileRunTools(server, services.TestBotMobileRun, services.TestBotPrincipal)
 		}

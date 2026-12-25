@@ -9,6 +9,45 @@ const dir = join(__dirname, '../internal/adminconsole/static');
 const html = readFileSync(join(dir, 'index.html'), 'utf8');
 const script = readFileSync(join(dir, 'lab.js'), 'utf8') + '\n' + readFileSync(join(dir, 'app.js'), 'utf8');
 
+for (const prefix of ['/', '/ps-devtools/admin/']) {
+  test(`Test Lab configuration and runtime status resolve under ${prefix}`, async () => {
+    const lab = {enabled: true, concurrency: 2, default_budget: 8, max_budget: 24, requests_per_minute: 32, idle_timeout_minutes: 15, retention_days: 10};
+    const env = buildSandbox(prefix, {
+      'config/current': {
+        supported: true, baseline_rows: 500, published: {id: 4, max_rows: 20, settings: {test_lab: lab}},
+        test_lab_status: {available: false, state: 'unavailable'}
+      },
+      'lab/status': {available: false, state: 'unavailable', settings: lab},
+      'lab/bots': {items: []}, 'lab/profiles': []
+    });
+    await runInContext(script, env.context);
+    await runInContext('loadConfig()', env.context);
+    const configState = JSON.stringify(env.elements.get('config-state').children);
+    assert.match(configState, /Test Lab 实际状态/);
+    assert.match(configState, /不可用/);
+    assert.match(JSON.stringify(env.elements.get('config-tri-compare').children), /Test Lab 开关/);
+    const draft = runInContext("readConfig(get('publish')).settings.test_lab", env.context);
+    assert.deepEqual(JSON.parse(JSON.stringify(draft)), lab);
+    await runInContext('location.hash = "#lab"; showView()', env.context);
+    assert.ok(env.requests.some(({url}) => url.pathname === prefix + 'api/lab/status'));
+    assert.match(env.elements.get('lab-availability').textContent, /不可用/);
+    assert.equal(env.elements.get('lab-create').hidden, true);
+  });
+}
+
+test('disabled Test Lab preserves run history but cannot create a run', async () => {
+  const env = buildSandbox('/', {
+    'lab/status': {available: true, state: 'disabled', settings: {default_budget: 16, max_budget: 64}},
+    'lab/bots': {items: []}, 'lab/profiles': [], 'lab/runs': {items: []}
+  });
+  await runInContext(script, env.context);
+  await runInContext('location.hash = "#lab"; showView()', env.context);
+  assert.match(env.elements.get('lab-availability').textContent, /已停用/);
+  assert.equal(env.elements.get('lab-create').hidden, true);
+  await runInContext("selectLabPane('runs')", env.context);
+  assert.ok(env.requests.some(({url}) => url.pathname === '/api/lab/runs'));
+});
+
 test('sidebar keeps all six hash links with decorative icons', () => {
   const nav = html.match(/<nav\b[^>]*>([\s\S]*?)<\/nav>/)[1];
   const links = [...nav.matchAll(/<a href="#([^"]+)"[^>]*>([\s\S]*?)<\/a>/g)];
@@ -162,6 +201,13 @@ function buildSandbox(prefix, overrides = {}) {
         apiMaxKB: {value: '64', valueAsNumber: 64},
         disabledTools: {replaceChildren() {}, options: [], selectedOptions: [{value: 'query_test_db'}]},
         testbotRanges: {value: 'null'},
+        labEnabled: {checked: false},
+        concurrency: {value: '4', valueAsNumber: 4},
+        default_budget: {value: '16', valueAsNumber: 16},
+        max_budget: {value: '64', valueAsNumber: 64},
+        requests_per_minute: {value: '64', valueAsNumber: 64},
+        idle_timeout_minutes: {value: '30', valueAsNumber: 30},
+        retention_days: {value: '30', valueAsNumber: 30},
         window: {value: '24'},
         target: {value: 'source:partystar_http'},
         lines: {value: '10'},
@@ -261,6 +307,7 @@ function buildSandbox(prefix, overrides = {}) {
         'config/validate': {query_max_rows: 10, settings: {redis_max_items: 25, readonly_api_timeout_sec: 4, readonly_api_max_kb: 64, disabled_tools: ['query_test_db'], testbot_ranges: null}},
         'config/publish': {id: 5},
         'config/rollback': {id: 6},
+        'lab/status': {available: true, state: 'enabled', settings: {default_budget: 16, max_budget: 64}},
         calls: {items: [{request_id: 'r1', tool: 'query_test_db', actor: 'hermes', started_at: '2026-12-22T11:16:00Z', duration_ms: 15, outcome: 'success', config_version: 4}]},
         'calls/stats': stats,
         'calls/series': seriesData,
